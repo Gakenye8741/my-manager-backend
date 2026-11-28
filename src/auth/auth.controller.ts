@@ -19,8 +19,9 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { sendNotificationEmail } from "../middleware/googleMailer";
 import { eq } from "drizzle-orm";
-import { organizationMembers } from "../drizzle/schema";
+import { organizationMembers, users } from "../drizzle/schema"; // CLERK: added `users`
 import db from "../drizzle/db";
+import { getAuth, clerkClient } from "@clerk/express"; // CLERK: added import
 
 // Generate 6-digit code
 const generateConfirmationCode = () => Math.floor(100000 + Math.random() * 900000);
@@ -167,6 +168,143 @@ export const loginUser: RequestHandler = async (req, res) => {
   } catch (error: any) {
     console.error("[LOGIN ERROR]", error);
     res.status(500).json({ error: error.message || "Failed to login user" });
+  }
+};
+
+// ===================== CLERK SYNC (Google / Microsoft / Apple) =====================
+// CLERK: called by the frontend right after a Clerk sign-in. It finds (or creates)
+// the matching row in our users table, then issues the SAME auth_token cookie and
+// response shape as loginUser, so every existing route and dashboard keeps working.
+export const clerkSync: RequestHandler = async (req, res) => {
+  try {
+    const { userId: clerkId } = getAuth(req);
+    if (!clerkId) {
+      res.status(401).json({ error: "Not signed in with Clerk" });
+      return;
+    }
+
+    // Read the verified profile from Clerk (never trust the browser for this)
+    const clerkUser = await clerkClient.users.getUser(clerkId);
+    const primaryEmail =
+      clerkUser.emailAddresses.find((e) => e.id === clerkUser.primaryEmailAddressId) ??
+      clerkUser.emailAddresses[0];
+    const email = primaryEmail?.emailAddress?.toLowerCase();
+
+    if (!email) {
+      res.status(400).json({ error: "No email address found on this account" });
+      return;
+    }
+
+    const emailIsVerified = primaryEmail?.verification?.status === "verified";
+
+    // 1. Already linked to Clerk?
+    let dbUser = await db.query.users.findFirst({
+      where: eq(users.clerkId, clerkId),
+    });
+
+    if (!dbUser) {
+      // 2. Same email already registered the normal way? Link the accounts.
+      const existingByEmail = await getUserByEmailService(email);
+
+      if (existingByEmail) {
+        if (!emailIsVerified) {
+          res.status(403).json({ error: "Your email must be verified before it can be linked." });
+          return;
+        }
+
+        const [linked] = await db
+          .update(users)
+          .set({
+            clerkId,
+            emailVerified: true,
+            profileImageUrl: existingByEmail.profileImageUrl || clerkUser.imageUrl || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.digitalId, existingByEmail.digitalId))
+          .returning();
+
+        dbUser = linked;
+      } else {
+        // 3. Brand new user. Only "user" or "organizer" can be chosen, never "admin".
+        const requestedRole = req.body?.role;
+        const role = requestedRole === "organizer" ? "organizer" : "user";
+
+        const [created] = await db
+          .insert(users)
+          .values({
+            digitalId: Math.floor(100000000 + Math.random() * 900000000),
+            clerkId,
+            firstName: clerkUser.firstName || email.split("@")[0],
+            lastName: clerkUser.lastName || "",
+            email,
+            emailVerified: true, // the provider (Google / Microsoft / Apple) already verified it
+            password: null,
+            confirmationCode: "",
+            contactPhone: null, // social sign-ups have no phone yet
+            address: "",
+            profileImageUrl: clerkUser.imageUrl || null,
+            role,
+          })
+          .returning();
+
+        dbUser = created;
+      }
+    }
+
+    if (!dbUser) {
+      res.status(500).json({ error: "Failed to create or find your account" });
+      return;
+    }
+
+    if (dbUser.isActive === false) {
+      res.status(403).json({ error: "This account has been deactivated." });
+      return;
+    }
+
+    await db
+      .update(users)
+      .set({ lastLoginAt: new Date() })
+      .where(eq(users.digitalId, dbUser.digitalId));
+
+    // Same organization lookup as loginUser
+    const membership = await db.query.organizationMembers.findFirst({
+      where: eq(organizationMembers.digitalId, dbUser.digitalId),
+    });
+    const orgId = membership ? membership.orgId : null;
+
+    const payload = {
+      userId: dbUser.digitalId,
+      digitalId: dbUser.digitalId,
+      orgId: orgId,
+      email: dbUser.email,
+      role: dbUser.role,
+      firstName: dbUser.firstName,
+    };
+
+    const token = jwt.sign(payload, process.env.JWT_SECRET!, {
+      expiresIn: "60d",
+    });
+
+    res.cookie("auth_token", token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: process.env.NODE_ENV === "production" ? "strict" : "lax",
+      maxAge: 60 * 60 * 24 * 60 * 1000,
+    });
+
+    res.status(200).json({
+      digitalId: dbUser.digitalId,
+      orgId: orgId,
+      email: dbUser.email,
+      role: dbUser.role,
+      firstName: dbUser.firstName,
+      lastName: dbUser.lastName,
+      profileImageUrl: dbUser.profileImageUrl,
+      message: "Login successful 😎",
+    });
+  } catch (error: any) {
+    console.error("[CLERK SYNC ERROR]", error);
+    res.status(500).json({ error: error.message || "Failed to sync Clerk user" });
   }
 };
 

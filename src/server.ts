@@ -8,6 +8,7 @@ import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
 import pino from 'pino';
 import { createServer } from 'node:http';
+import { clerkMiddleware } from '@clerk/express'; // CLERK: added import
 
 // Cron Job Import
 import { initEventStatusCron } from './cron/eventStatusCron'; // Adjust path if placed elsewhere
@@ -102,6 +103,9 @@ app.use("/api/", globalLimiter);
 app.use(cookieParser());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+// CLERK: reads the Clerk session from each request (does not block anyone by itself)
+app.use(clerkMiddleware());
 
 app.use(pinoHttp({ logger: loggerInstance }));
 

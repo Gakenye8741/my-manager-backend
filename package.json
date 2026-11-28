@@ -17,6 +17,7 @@
   "author": "Gakenye Ndiritu",
   "license": "ISC",
   "dependencies": {
+    "@clerk/express": "^2.1.99",
     "@neondatabase/serverless": "^1.0.1",
     "@types/bcrypt": "^5.0.2",
     "@types/jsonwebtoken": "^9.0.10",

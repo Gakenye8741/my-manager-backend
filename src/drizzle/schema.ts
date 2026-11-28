@@ -81,16 +81,16 @@ export const ticketLifecycleStatusEnum = pgEnum("ticket_lifecycle_status", ["Val
 // =======================
 // USERS
 // =======================
-
 export const users = pgTable("users", {
   digitalId: serial("digitalId").primaryKey(),
+  clerkId: varchar("clerkId", { length: 255 }), // CLERK: added, links this row to the Clerk user
   firstName: varchar("firstName", { length: 255 }).notNull(),
   lastName: varchar("lastName", { length: 255 }).notNull(),
   email: varchar("email", { length: 255 }).notNull().unique(),
   emailVerified: boolean("emailVerified").notNull().default(false),
   confirmationCode: varchar("confirmationCode", { length: 255 }).default(""),
   password: varchar("password", { length: 255 }),
-  contactPhone: varchar("contactPhone", { length: 20 }).notNull().unique(),
+  contactPhone: varchar("contactPhone", { length: 20 }).unique(), // CLERK: .notNull() removed, Google/Microsoft sign-ups have no phone yet
   address: text("address"),
   city: varchar("city", { length: 100 }),
   country: varchar("country", { length: 100 }).default("Kenya"),
@@ -111,6 +111,7 @@ export const users = pgTable("users", {
     emailIdx: index("user_email_idx").on(table.email),
     phoneIdx: index("user_phone_idx").on(table.contactPhone),
     resetTokenIdx: uniqueIndex("user_reset_token_idx").on(table.passwordResetToken),
+    clerkIdIdx: uniqueIndex("user_clerk_id_idx").on(table.clerkId), // CLERK: added
   };
 });
 
