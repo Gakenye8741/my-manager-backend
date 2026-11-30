@@ -10,6 +10,7 @@ import {
   searchUsersWithDetails,
   updateAdminUser,
   sendEmailToRegisteredUsersController,
+  becomeOrganizer, // ✅ NEW
 } from "./user.controller";
 
 import { adminAuth, adminOrOrganizerAuth, anyAuthenticatedUser } from "../../middleware/bearAuth";
@@ -39,6 +40,11 @@ userRouter.post("/users/send-email", adminAuth, sendEmailToRegisteredUsersContro
 
 // ♻️ Update an existing user by digital ID - Any authenticated user
 userRouter.put("/users/:digitalId", anyAuthenticatedUser, updateUser);
+
+// ✅ NEW: Self-service upgrade to ORGANIZER role
+// Any authenticated user can hit this for their own ID; admins can do it for anyone.
+// Triggers the "create → verify organization" onboarding flow on the frontend.
+userRouter.post("/users/:digitalId/become-organizer", anyAuthenticatedUser, becomeOrganizer);
 
 // ♻️ Update an existing user by digital ID (Admin) - Admin only
 userRouter.put("/admin/users/:digitalId", adminAuth, updateAdminUser);

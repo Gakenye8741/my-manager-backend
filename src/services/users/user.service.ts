@@ -116,6 +116,39 @@ export const getUserByResetTokenService = async (
 };
 
 // ==========================================
+// ORGANIZER ROLE SERVICES
+// ==========================================
+
+// ✅ Change user role to ORGANIZER (idempotent)
+// Starts the "become organizer" flow — frontend should follow up by
+// prompting the user to create an organization.
+export const changeUserRoleToOrganizerService = async (
+  digitalId: number
+): Promise<Omit<TSelectUser, "password"> | undefined> => {
+  const existing = await db.query.users.findFirst({
+    where: eq(users.digitalId, digitalId),
+  });
+
+  if (!existing) return undefined;
+
+  // Already an organizer → return as-is (safe to call twice)
+  if (existing.role === "organizer") {
+    return excludePassword(existing);
+  }
+
+  const [updatedUser] = await db
+    .update(users)
+    .set({
+      role: "organizer",
+      updatedAt: new Date(),
+    })
+    .where(eq(users.digitalId, digitalId))
+    .returning();
+
+  return updatedUser ? excludePassword(updatedUser) : undefined;
+};
+
+// ==========================================
 // GENERAL USER MANAGEMENT SERVICES
 // ==========================================
 

@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import {
- registerUserService,
+  registerUserService,
   deleteUserService,
   getAllUsersService,
   getAllUsersEmailsService,
@@ -9,6 +9,7 @@ import {
   getUserWithDetailsService,
   updateUserService,
   searchUsersWithDetailsService,
+  changeUserRoleToOrganizerService, // ✅ NEW
 } from "./user.service";
 import {
   insertUserSchema,
@@ -45,7 +46,7 @@ export const getUserByDigitalId = async (req: Request, res: Response) => {
   try {
     const user = await getUserById(digitalId);
     if (!user) {
-      res.status(404).json({ message: "User not found" }); 
+      res.status(404).json({ message: "User not found" });
       return;
     }
     res.status(200).json(user);
@@ -81,7 +82,7 @@ export const getUserDetails = async (req: Request, res: Response) => {
   const digitalId = parseInt(req.params.digitalId as string);
   if (isNaN(digitalId)) {
     res.status(400).json({ error: "Invalid digital ID" });
-     return;
+    return;
   }
 
   try {
@@ -101,8 +102,8 @@ export const searchUsersWithDetails = async (req: Request, res: Response) => {
   const query = req.query.q as string;
 
   if (!query) {
-     res.status(400).json({ error: "Missing search query parameter" });
-     return;
+    res.status(400).json({ error: "Missing search query parameter" });
+    return;
   }
 
   try {
@@ -208,6 +209,43 @@ export const updateAdminUser = async (req: Request, res: Response) => {
   }
 };
 
+// ✅ NEW: Self-service role upgrade to ORGANIZER
+// Flow: user clicks "Create Event" -> frontend calls this -> role becomes ORGANIZER
+// -> frontend is told to create + verify an organization -> then events can be created.
+export const becomeOrganizer = async (req: Request, res: Response) => {
+  const digitalId = parseInt(req.params.digitalId as string);
+  if (isNaN(digitalId)) {
+    res.status(400).json({ error: "Invalid digital ID" });
+    return;
+  }
+
+  // Users can only upgrade themselves; admins can trigger for anyone
+  const authUser = (req as any).user;
+  const isAdmin = authUser?.role === "admin";
+  if (!isAdmin && Number(authUser?.digitalId) !== digitalId) {
+    res.status(403).json({ error: "You can only change your own role" });
+    return;
+  }
+
+  try {
+    const updated = await changeUserRoleToOrganizerService(digitalId);
+    if (!updated) {
+      res.status(404).json({ message: "User not found" });
+      return;
+    }
+
+    res.status(200).json({
+      message:
+        "You are now an organizer. Please create and verify your organization to start creating events.",
+      user: updated,
+      // Frontend uses this to route to the "Create Organization" screen
+      nextStep: "CREATE_ORGANIZATION",
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || "Failed to update role" });
+  }
+};
+
 // Delete user by digitalId
 export const deleteUser = async (req: Request, res: Response) => {
   const digitalId = parseInt(req.params.digitalId as string);
@@ -237,7 +275,7 @@ export const sendEmailToRegisteredUsersController = async (req: Request, res: Re
 
   try {
     const recipientList = await getAllUsersEmailsService();
-    
+
     let filteredList = recipientList;
     if (targetDigitalId) {
       filteredList = recipientList.filter(user => user.digitalId === parseInt(targetDigitalId));

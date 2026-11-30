@@ -87,9 +87,129 @@ export const verifyOtpValidator = z.object({
         .length(6, "Confirmation code must be exactly 6 characters"),
 });
 
+// ==========================================
+// USER CONTROLLER SCHEMAS
+// (imported by user.controller.ts)
+// ==========================================
+
+// ✅ Used by createUser — same shape as register but kept as its own export
+export const insertUserSchema = registerUserValidator;
+
+// ✅ Used by updateUser — self-service profile update.
+// Only profile fields; explicitly forbidden: email, password, role, isActive, emailVerified.
+// `profile_picture` accepted as an alias for `profileImageUrl`.
+export const updateProfileSchema = z
+    .object({
+        firstName: z
+            .string()
+            .trim()
+            .min(2, "First name must be at least 2 characters long")
+            .max(50, "First name cannot exceed 50 characters")
+            .optional(),
+
+        lastName: z
+            .string()
+            .trim()
+            .min(2, "Last name must be at least 2 characters long")
+            .max(50, "Last name cannot exceed 50 characters")
+            .optional(),
+
+        contactPhone: z
+            .string()
+            .trim()
+            .regex(/^(?:254|\+254|0)?([17]\d{8})$/, "Invalid Kenyan phone number format")
+            .optional(),
+
+        address: z
+            .string()
+            .trim()
+            .max(255, "Address is too long")
+            .optional()
+            .nullable(),
+
+        profileImageUrl: z
+            .string()
+            .url("Profile image must be a valid URL")
+            .optional()
+            .nullable(),
+
+        profile_picture: z
+            .string()
+            .url("Profile picture must be a valid URL")
+            .optional()
+            .nullable(),
+    })
+    .strict();
+
+// ✅ Used by updateAdminUser — admins can change everything, including role/state
+export const updateAdminUserSchema = z
+    .object({
+        firstName: z
+            .string()
+            .trim()
+            .min(2, "First name must be at least 2 characters long")
+            .max(50, "First name cannot exceed 50 characters")
+            .optional(),
+
+        lastName: z
+            .string()
+            .trim()
+            .min(2, "Last name must be at least 2 characters long")
+            .max(50, "Last name cannot exceed 50 characters")
+            .optional(),
+
+        email: z
+            .string()
+            .trim()
+            .email("Invalid email format")
+            .toLowerCase()
+            .optional(),
+
+        password: z
+            .string()
+            .min(6, "Password must be at least 6 characters long")
+            .max(100, "Password is too long")
+            .optional(),
+
+        contactPhone: z
+            .string()
+            .trim()
+            .regex(/^(?:254|\+254|0)?([17]\d{8})$/, "Invalid Kenyan phone number format")
+            .optional(),
+
+        address: z
+            .string()
+            .trim()
+            .max(255, "Address is too long")
+            .optional()
+            .nullable(),
+
+        role: z.enum(["user", "admin", "organizer"]).optional(),
+
+        isActive: z.boolean().optional(),
+
+        emailVerified: z.boolean().optional(),
+
+        profileImageUrl: z
+            .string()
+            .url("Profile image must be a valid URL")
+            .optional()
+            .nullable(),
+
+        profile_picture: z
+            .string()
+            .url("Profile picture must be a valid URL")
+            .optional()
+            .nullable(),
+    })
+    .strict();
+
 // Type exports for your controllers / services
 export type TRegisterUser = z.infer<typeof registerUserValidator>;
 export type TUserLogIn = z.infer<typeof userLogInValidator>;
 export type TPasswordResetRequest = z.infer<typeof passwordResetRequestValidator>;
 export type TUpdatePassword = z.infer<typeof updatePasswordValidator>;
 export type TVerifyOtp = z.infer<typeof verifyOtpValidator>;
+export type TInsertUserInput = z.infer<typeof insertUserSchema>;
+export type TUpdateProfile = z.infer<typeof updateProfileSchema>;
+export type TUpdateAdminUser = z.infer<typeof updateAdminUserSchema>;
