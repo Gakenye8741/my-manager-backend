@@ -45,7 +45,15 @@ export const bookingStatusEnum = pgEnum("bookingStatus", ["Pending", "Confirmed"
 export const paymentStatusEnum = pgEnum("paymentStatus", ["Pending", "Completed", "Failed", "Paid", "Refunded", "PartiallyRefunded"]);
 
 export const venueStatusEnum = pgEnum("venueStatus", ["available", "booked"]);
-export const eventStatusEnum = pgEnum("eventStatus", ["in_progress", "ended", "cancelled", "upcoming"]);
+export const eventStatusEnum = pgEnum("event_status", [
+  "draft",
+  "published",
+  "upcoming",
+  "ongoing",
+  "completed",
+  "cancelled",
+  "postponed",
+]);
 export const mediaTypeEnum = pgEnum("mediaType", ["image", "video"]);
 export const payoutStatusEnum = pgEnum("payoutStatus", [
   "Pending", "Processing", "Completed", "Failed", "Reversed", 
@@ -335,32 +343,120 @@ export const venues = pgTable("venues", {
   };
 });
 
+
+
+
 export const events = pgTable("events", {
   eventId: serial("eventId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }),
+
+  // ⬇️ orgId is required now (an event without an org makes no sense)
+  orgId: integer("orgId")
+    .references(() => organizations.orgId, { onDelete: "cascade" })
+    .notNull(),
+
+  createdBy: integer("createdBy").references(() => users.digitalId),
+
   title: varchar("title", { length: 255 }).notNull(),
   slug: varchar("slug", { length: 255 }).notNull(),
   description: text("description"),
-  venueId: integer("venueId").references(() => venues.venueId, { onDelete: "cascade" }),
+  coverImageUrl: text("coverImageUrl"),
+
+  // ⬇️ deleting a venue should NOT delete the event
+  venueId: integer("venueId").references(() => venues.venueId, {
+    onDelete: "set null",
+  }),
+
   category: eventCategoryEnum("category").default("other").notNull(),
-  date: date("date").notNull(),
-  time: time("time").notNull(),
-  ticketPrice: decimal("ticketPrice", { precision: 10, scale: 2 }).notNull(),
+
+  // ⬇️ start/end + timezone
+  startTime: timestamp("startTime", { withTimezone: true }).notNull(),
+  endTime: timestamp("endTime", { withTimezone: true }).notNull(),
+  timezone: varchar("timezone", { length: 64 }).default("UTC").notNull(),
+
+  // ⬇️ currency + nullable price (null = free)
+  currency: varchar("currency", { length: 3 }).default("USD").notNull(),
+  ticketPrice: decimal("ticketPrice", { precision: 10, scale: 2 }),
   ticketsTotal: integer("ticketsTotal").notNull(),
-  ticketsSold: integer("ticketsSold").default(0),
-  status: eventStatusEnum("eventStatus").default("upcoming").notNull(),
+  ticketsSold: integer("ticketsSold").default(0).notNull(),
+  maxTicketsPerOrder: integer("maxTicketsPerOrder").default(10),
+  salesStartAt: timestamp("salesStartAt", { withTimezone: true }),
+  salesEndAt: timestamp("salesEndAt", { withTimezone: true }),
+
+  // ⬇️ default is draft, not upcoming
+  status: eventStatusEnum("status").default("draft").notNull(),
+  publishedAt: timestamp("publishedAt", { withTimezone: true }),
+  cancelledAt: timestamp("cancelledAt", { withTimezone: true }),
+  cancellationReason: text("cancellationReason"),
+
+  // ⬇️ policies
   cancellationPolicy: text("cancellationPolicy"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    slugIdx: uniqueIndex("event_slug_idx").on(table.slug),
-    dateIdx: index("event_date_idx").on(table.date),
-    orgIdx: index("event_org_idx").on(table.orgId),
-    venueIdx: index("event_venue_idx").on(table.venueId),
-    categoryIdx: index("event_category_idx").on(table.category),
-  };
-});
+  refundPolicy: text("refundPolicy"),
+  transferPolicy: text("transferPolicy"),
+  ageRestriction: integer("ageRestriction"),
+  requiresId: boolean("requiresId").default(false).notNull(),
+
+  // ⬇️ contact info
+  contactEmail: varchar("contactEmail", { length: 255 }),
+  contactPhone: varchar("contactPhone", { length: 32 }),
+  externalUrl: text("externalUrl"),
+
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  // ⬇️ actually updates on UPDATE
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+
+  // ⬇️ soft delete
+  deletedAt: timestamp("deletedAt", { withTimezone: true }),
+}, (table) => ({
+  // indexes
+  slugIdx: uniqueIndex("event_slug_idx").on(table.slug),
+  startTimeIdx: index("event_start_time_idx").on(table.startTime),
+  orgIdx: index("event_org_idx").on(table.orgId),
+  venueIdx: index("event_venue_idx").on(table.venueId),
+  categoryIdx: index("event_category_idx").on(table.category),
+  statusIdx: index("event_status_idx").on(table.status),
+
+  // composite indexes (real queries filter on these)
+  orgStatusIdx: index("event_org_status_idx").on(table.orgId, table.status),
+  statusStartIdx: index("event_status_start_idx").on(
+    table.status,
+    table.startTime,
+  ),
+
+  // partial index for the hot "upcoming events" query
+  upcomingIdx: index("event_upcoming_idx")
+    .on(table.startTime)
+    .where(sql`${table.status} = 'upcoming'`),
+
+  // soft-delete filter
+  deletedIdx: index("event_deleted_idx").on(table.deletedAt),
+
+  // ⬇️ CHECK constraints — stop bad data at the DB level
+  timeRangeCheck: check(
+    "events_time_range_check",
+    sql`${table.endTime} > ${table.startTime}`,
+  ),
+  ticketPriceCheck: check(
+    "events_ticket_price_check",
+    sql`${table.ticketPrice} IS NULL OR ${table.ticketPrice} >= 0`,
+  ),
+  ticketsTotalCheck: check(
+    "events_tickets_total_check",
+    sql`${table.ticketsTotal} > 0`,
+  ),
+  ticketsSoldCheck: check(
+    "events_tickets_sold_check",
+    sql`${table.ticketsSold} >= 0 AND ${table.ticketsSold} <= ${table.ticketsTotal}`,
+  ),
+  ageRestrictionCheck: check(
+    "events_age_restriction_check",
+    sql`${table.ageRestriction} IS NULL OR ${table.ageRestriction} >= 0`,
+  ),
+}));
 
 // =======================
 // TICKET TYPES

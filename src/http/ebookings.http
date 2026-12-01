@@ -43,22 +43,31 @@ GET {{baseUrl}}/events/{{slug}}
 ### 🔐 PROTECTED EVENT MANAGEMENT ENDPOINTS
 ### ==========================================
 
-### 9. Create a New Event (Admin or Organizer)
+### 9. Create a New Event (Admin or Organizer) — with policies
 POST {{baseUrl}}/events
 Content-Type: application/json
 Cookie: token={{token}}
 
 {
   "title": "Nairobi Tech5 Summit 2026",
-  "slug": "nairobi-tech1-summit-2026",
   "description": "Annual gathering of software engineers, founders, and tech enthusiasts.",
   "category": "technology",
-  "date": "2026-11-15",
-  "time": "09:00",
+  "startTime": "2026-11-15T09:00:00.000Z",
+  "endTime": "2026-11-15T17:00:00.000Z",
+  "timezone": "Africa/Nairobi",
+  "currency": "KES",
+  "ticketPrice": 2500.00,
+  "ticketsTotal": 500,
+  "status": "upcoming",
   "venueId": 1,
   "orgId": 1,
-  "bannerUrl": "https://example.com/banner.png",
-  "isFeatured": true
+  "coverImageUrl": "https://example.com/banner.png",
+
+  "cancellationPolicy": "Full refund if cancelled at least 14 days before the event.",
+  "refundPolicy": "70% refund up to 7 days before, no refund within 48 hours.",
+  "transferPolicy": "Tickets are transferable up to 24 hours before the event via the dashboard.",
+  "ageRestriction": 18,
+  "requiresId": true
 }
 
 ### 9.1 Create a Music Concert Event
@@ -68,15 +77,24 @@ Cookie: token={{token}}
 
 {
   "title": "Amapiano Night Live 2026",
-  "slug": "amapiano-night-live-2026",
   "description": "Experience the biggest DJs and live performances under the stars.",
   "category": "music",
-  "date": "2026-12-20",
-  "time": "19:30",
+  "startTime": "2026-12-20T19:30:00.000Z",
+  "endTime": "2026-12-21T02:00:00.000Z",
+  "timezone": "Africa/Nairobi",
+  "currency": "KES",
+  "ticketPrice": 3500.00,
+  "ticketsTotal": 1000,
+  "status": "upcoming",
   "venueId": 1,
   "orgId": 1,
-  "bannerUrl": "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?q=80&w=2000&auto=format&fit=crop",
-  "isFeatured": true
+  "coverImageUrl": "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?q=80&w=2000&auto=format&fit=crop",
+
+  "cancellationPolicy": "Non-refundable. Rain or shine.",
+  "refundPolicy": "No refunds. Event postponed = ticket valid for new date.",
+  "transferPolicy": "Transfers allowed until entry scan.",
+  "ageRestriction": 21,
+  "requiresId": true
 }
 
 ### 9.2 Create a Food and Drink Festival
@@ -86,14 +104,23 @@ Cookie: token={{token}}
 
 {
   "title": "Nairobi Street Food Festival 4",
-  "slug": "nairobi-street-food-festival-2026",
   "description": "A celebration of diverse culinary cultures, craft beers, and gourmet bites.",
   "category": "food_drink",
-  "date": "2026-10-10",
-  "time": "11:00",
+  "startTime": "2026-10-10T11:00:00.000Z",
+  "endTime": "2026-10-10T21:00:00.000Z",
+  "timezone": "Africa/Nairobi",
+  "currency": "KES",
+  "ticketPrice": 1500.00,
+  "ticketsTotal": 2000,
+  "status": "upcoming",
   "venueId": 1,
   "orgId": 1,
 
+  "cancellationPolicy": "Full refund if the festival is cancelled by organizers.",
+  "refundPolicy": "80% refund up to 10 days before. No refund afterwards.",
+  "transferPolicy": "Tickets are transferable — just show the QR at the gate.",
+  "ageRestriction": null,
+  "requiresId": false
 }
 
 ### 9.3 Create a Business Conference
@@ -103,15 +130,24 @@ Cookie: token={{token}}
 
 {
   "title": "East Africa Startup Founders Summit",
-  "slug": "east-africa-startup-founders-summit-2026",
   "description": "Keynotes, panel discussions, and pitch competitions for venture-backed founders.",
   "category": "conference",
-  "date": "2026-11-28",
-  "time": "08:30",
+  "startTime": "2026-11-28T08:30:00.000Z",
+  "endTime": "2026-11-28T18:00:00.000Z",
+  "timezone": "Africa/Nairobi",
+  "currency": "KES",
+  "ticketPrice": 5000.00,
+  "ticketsTotal": 300,
+  "status": "upcoming",
   "venueId": 1,
   "orgId": 1,
-  "bannerUrl": "https://images.unsplash.com/photo-1515187029135-18ee286d815b?q=80&w=2000&auto=format&fit=crop",
-  "isFeatured": true
+  "coverImageUrl": "https://images.unsplash.com/photo-1515187029135-18ee286d815b?q=80&w=2000&auto=format&fit=crop",
+
+  "cancellationPolicy": "100% refund if cancelled 30+ days out; 50% if 15-29 days.",
+  "refundPolicy": "Refunds processed within 7 business days.",
+  "transferPolicy": "Ticket substitution allowed — notify organizers at least 48 hours before.",
+  "ageRestriction": 18,
+  "requiresId": true
 }
 
 ### 10. Update Event Details (Admin or Organizer)
@@ -124,13 +160,26 @@ Cookie: token={{token}}
   "description": "Expanded venue and track sessions added."
 }
 
+### 10.1 Update Event Policies Only
+PUT {{baseUrl}}/events/{{eventId}}
+Content-Type: application/json
+Cookie: token={{token}}
+
+{
+  "cancellationPolicy": "Updated: full refund 21+ days out.",
+  "refundPolicy": "Updated: 60% refund 7-20 days out.",
+  "transferPolicy": "Updated: transfers close 12 hours before start.",
+  "ageRestriction": 18,
+  "requiresId": true
+}
+
 ### 11. Update Event Status (Admin or Organizer)
 PATCH {{baseUrl}}/events/{{eventId}}/status
 Content-Type: application/json
 Cookie: token={{token}}
 
 {
-  "status": "in_progress"
+  "status": "ongoing"
 }
 
 ### 12. Delete an Event (Admin Only)

@@ -86,7 +86,8 @@ export const getEventsByOrganizationService = async (
 export const getUpcomingEventsService = async (): Promise<TSelectEvent[]> => {
   return await db.query.events.findMany({
     where: eq(events.status, "upcoming"),
-    orderBy: [desc(events.date)],
+    // ✅ CHANGED: events.date → events.startTime (date column was removed)
+    orderBy: [desc(events.startTime)],
     with: {
       venue: true,
     },
@@ -169,7 +170,17 @@ export const updateEventService = async (
 // 10. 🚦 Update event status
 export const updateEventStatusService = async (
   eventId: number,
-  status: "upcoming" | "in_progress" | "ended" | "cancelled"
+  // ✅ CHANGED: was "in_progress" | "ended" — not valid enum values.
+  // Now matches eventStatusEnum. Trim out draft/published/postponed
+  // if you kept the older 4-value enum.
+  status:
+    | "draft"
+    | "published"
+    | "upcoming"
+    | "ongoing"
+    | "completed"
+    | "cancelled"
+    | "postponed"
 ): Promise<string> => {
   await db
     .update(events)

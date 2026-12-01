@@ -92,6 +92,13 @@
       "when": 1795874144921,
       "tag": "0012_familiar_fallen_one",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796153266978,
+      "tag": "0013_typical_lyja",
+      "breakpoints": true
     }
   ]
 }

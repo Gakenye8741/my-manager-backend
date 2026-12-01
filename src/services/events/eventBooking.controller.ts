@@ -199,8 +199,10 @@ export const createEvent: RequestHandler = async (req, res) => {
     const eventPayload = {
       ...parseResult.data,
       slug: uniqueSlug,
-      ticketPrice: "0.00",
-      ticketsTotal: 0,
+      ticketPrice:
+        parseResult.data.ticketPrice != null
+          ? String(parseResult.data.ticketPrice)
+          : null,
     };
 
     const result = await createEventService(eventPayload);
@@ -220,11 +222,12 @@ export const createEvent: RequestHandler = async (req, res) => {
     res.status(500).json({ success: false, error: error.message || "Failed to create event" });
   }
 };
+
 // 9. Update event details
 export const updateEvent: RequestHandler = async (req, res) => {
   try {
     const eventId = Number(req.params.id);
-    if (isNaN(eventId)) {
+    if (Number.isNaN(eventId)) {
       res.status(400).json({ success: false, error: "Invalid event ID format provided 🚫" });
       return;
     }
@@ -235,7 +238,17 @@ export const updateEvent: RequestHandler = async (req, res) => {
       return;
     }
 
-    const message = await updateEventService(eventId, parseResult.data);
+    // ✅ FIXED: destructure `ticketPrice` out of the spread so TypeScript
+    //          doesn't merge `number` (from Zod) with `string` (Drizzle decimal).
+    const { ticketPrice, ...rest } = parseResult.data;
+    const payload = {
+      ...rest,
+      ...(ticketPrice !== undefined && {
+        ticketPrice: ticketPrice != null ? String(ticketPrice) : null,
+      }),
+    };
+
+    const message = await updateEventService(eventId, payload);
     res.status(200).json({ success: true, message: `${message} 📝` });
   } catch (error: any) {
     console.error("[UPDATE_EVENT_ERROR]", error);
