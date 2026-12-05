@@ -1,11 +1,61 @@
+
 import { Router } from "express";
-import { emailVerfication, loginUser, passwordReset, registerUser, updatePassword, clerkSync } from "./auth.controller"; // CLERK: added clerkSync
+
+import {
+    registerUser,
+    loginUser,
+    clerkSync,
+    refreshSession,
+    logoutUser,
+    passwordReset,
+    updatePassword,
+    emailVerfication,
+} from "./auth.controller";
 
 export const authRouter = Router();
 
+// ==========================================
+// REGISTRATION
+// ==========================================
+
+// Register the initial owner account
 authRouter.post("/register", registerUser);
+
+// ==========================================
+// LOGIN & AUTHENTICATION
+// ==========================================
+
+// Email and password login
 authRouter.post("/login", loginUser);
-authRouter.post("/clerk-sync", clerkSync); // CLERK: added route
-authRouter.post("/password-reset", passwordReset);
-authRouter.put("/reset-password/:token", updatePassword);
+
+// Clerk authentication (Google / Microsoft / Apple)
+authRouter.post("/clerk-sync", clerkSync);
+
+// ==========================================
+// SESSION MANAGEMENT
+// ==========================================
+
+// Refresh access token and rotate refresh token
+authRouter.post("/refresh", refreshSession);
+
+// Logout current device session
+authRouter.post("/logout", logoutUser);
+
+// ==========================================
+// EMAIL VERIFICATION
+// ==========================================
+
+// Verify email using the 6-digit OTP
 authRouter.put("/verify-email", emailVerfication);
+
+// ==========================================
+// PASSWORD RECOVERY
+// ==========================================
+
+// Request password reset email
+authRouter.post("/password-reset", passwordReset);
+
+// Submit new password using reset token
+authRouter.put("/reset-password/:token", updatePassword);
+
+export default authRouter;

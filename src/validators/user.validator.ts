@@ -1,215 +1,400 @@
+
 import { z } from "zod";
 
-export const registerUserValidator = z.object({
-    firstName: z
-        .string({ required_error: "First name is required" })
-        .trim()
-        .min(2, "First name must be at least 2 characters long")
-        .max(50, "First name cannot exceed 50 characters"),
-        
-    lastName: z
-        .string({ required_error: "Last name is required" })
-        .trim()
-        .min(2, "Last name must be at least 2 characters long")
-        .max(50, "Last name cannot exceed 50 characters"),
-        
-    email: z
-        .string({ required_error: "Email is required" })
-        .trim()
-        .email("Invalid email format")
-        .toLowerCase(),
-        
-    password: z
-        .string({ required_error: "Password is required" })
-        .min(6, "Password must be at least 6 characters long")
-        .max(100, "Password is too long"),
-        
-    contactPhone: z
-        .string({ required_error: "Contact phone is required" })
-        .trim()
-        .regex(/^(?:254|\+254|0)?([17]\d{8})$/, "Invalid Kenyan phone number format"),
-        
-    address: z
-        .string()
-        .trim()
-        .max(255, "Address is too long")
-        .optional()
-        .nullable(),
-        
-    role: z
-        .enum(["user", "admin", "organizer"])
-        .default("user"),
-        
-    confirmationCode: z
-        .string()
-        .trim()
-        .optional()
-        .nullable(),
-});
+// ============================================================================
+// SHARED FIELD RULES
+// ============================================================================
 
-export const userLogInValidator = z.object({
-    email: z
-        .string({ required_error: "Email is required" })
-        .trim()
-        .email("Invalid email format")
-        .toLowerCase(),
-        
-    password: z
-        .string({ required_error: "Password is required" })
-        .min(1, "Password is required"),
-});
+const emailField = z
+    .string({
+        required_error: "Email is required",
+        invalid_type_error: "Email must be a string",
+    })
+    .trim()
+    .email("Invalid email format")
+    .max(254, "Email address is too long")
+    .toLowerCase();
 
-export const passwordResetRequestValidator = z.object({
-    email: z
-        .string({ required_error: "Email is required" })
-        .trim()
-        .email("Invalid email format")
-        .toLowerCase(),
-});
+/**
+ * Must be a valid IANA timezone.
+ *
+ * Example: Africa/Nairobi
+ */
+const timezoneField = z
+    .string({
+        invalid_type_error: "Timezone must be a string",
+    })
+    .trim()
+    .min(1, "Timezone is required")
+    .max(64, "Timezone is too long")
+    .refine((value) => {
+        try {
+            new Intl.DateTimeFormat("en-US", {
+                timeZone: value,
+            });
 
-export const updatePasswordValidator = z.object({
-    newPassword: z
-        .string({ required_error: "New password is required" })
-        .min(6, "New password must be at least 6 characters long")
-        .max(100, "New password is too long"),
-});
+            return true;
+        } catch {
+            return false;
+        }
+    }, "Invalid timezone (use an IANA name such as Africa/Nairobi)");
 
-export const verifyOtpValidator = z.object({
-    email: z
-        .string({ required_error: "Email is required" })
-        .trim()
-        .email("Invalid email format")
-        .toLowerCase(),
-        
-    otp: z
-        .string({ required_error: "OTP code is required" })
-        .trim()
-        .length(6, "Confirmation code must be exactly 6 characters"),
-});
+/**
+ * ISO 4217-style three-letter currency code.
+ *
+ * Examples: KES, USD, EUR
+ */
+const currencyField = z
+    .string({
+        invalid_type_error: "Currency must be a string",
+    })
+    .trim()
+    .length(3, "Currency must be a 3-letter code (e.g. KES)")
+    .regex(/^[a-zA-Z]{3}$/, "Currency must contain letters only")
+    .toUpperCase();
 
-// ==========================================
-// USER CONTROLLER SCHEMAS
-// (imported by user.controller.ts)
-// ==========================================
+/**
+ * Password rules shared by registration and password updates.
+ *
+ * Minimum length is strengthened to 8 characters.
+ */
+const passwordField = z
+    .string({
+        required_error: "Password is required",
+        invalid_type_error: "Password must be a string",
+    })
+    .min(8, "Password must be at least 8 characters long")
+    .max(100, "Password cannot exceed 100 characters")
+    .refine(
+        (value) => !/\s/.test(value),
+        "Password cannot contain whitespace"
+    );
 
-// ✅ Used by createUser — same shape as register but kept as its own export
-export const insertUserSchema = registerUserValidator;
+/**
+ * Full-name validation.
+ */
+const fullNameField = z
+    .string({
+        required_error: "Full name is required",
+        invalid_type_error: "Full name must be a string",
+    })
+    .trim()
+    .min(2, "Full name must be at least 2 characters long")
+    .max(100, "Full name cannot exceed 100 characters");
 
-// ✅ Used by updateUser — self-service profile update.
-// Only profile fields; explicitly forbidden: email, password, role, isActive, emailVerified.
-// `profile_picture` accepted as an alias for `profileImageUrl`.
-export const updateProfileSchema = z
+// ============================================================================
+// REGISTRATION
+// ============================================================================
+
+export const registerUserValidator = z
     .object({
-        firstName: z
-            .string()
-            .trim()
-            .min(2, "First name must be at least 2 characters long")
-            .max(50, "First name cannot exceed 50 characters")
-            .optional(),
+        fullName: fullNameField,
 
-        lastName: z
-            .string()
-            .trim()
-            .min(2, "Last name must be at least 2 characters long")
-            .max(50, "Last name cannot exceed 50 characters")
-            .optional(),
+        email: emailField,
 
-        contactPhone: z
-            .string()
-            .trim()
-            .regex(/^(?:254|\+254|0)?([17]\d{8})$/, "Invalid Kenyan phone number format")
-            .optional(),
+        password: passwordField,
 
-        address: z
-            .string()
-            .trim()
-            .max(255, "Address is too long")
-            .optional()
-            .nullable(),
+        // Database defaults: Africa/Nairobi and KES.
+        timezone: timezoneField.optional(),
 
-        profileImageUrl: z
-            .string()
-            .url("Profile image must be a valid URL")
-            .optional()
-            .nullable(),
-
-        profile_picture: z
-            .string()
-            .url("Profile picture must be a valid URL")
-            .optional()
-            .nullable(),
+        preferredCurrency: currencyField.optional(),
     })
     .strict();
 
-// ✅ Used by updateAdminUser — admins can change everything, including role/state
-export const updateAdminUserSchema = z
+// ============================================================================
+// DEVICE INFORMATION
+// ============================================================================
+
+/**
+ * Optional device information sent by web/mobile clients.
+ *
+ * If deviceId is omitted, the server can use its stable device cookie.
+ */
+export const deviceInfoValidator = z
     .object({
-        firstName: z
+        deviceId: z
             .string()
             .trim()
-            .min(2, "First name must be at least 2 characters long")
-            .max(50, "First name cannot exceed 50 characters")
+            .min(8, "Device ID is too short")
+            .max(128, "Device ID is too long")
             .optional(),
 
-        lastName: z
+        deviceName: z
             .string()
             .trim()
-            .min(2, "Last name must be at least 2 characters long")
-            .max(50, "Last name cannot exceed 50 characters")
+            .max(100, "Device name cannot exceed 100 characters")
             .optional(),
 
-        email: z
-            .string()
-            .trim()
-            .email("Invalid email format")
-            .toLowerCase()
+        clientApp: z
+            .enum(["web", "mobile"])
             .optional(),
+
+        isDefaultDevice: z
+            .boolean()
+            .optional(),
+    })
+    .strict();
+
+// ============================================================================
+// LOGIN
+// ============================================================================
+
+export const userLogInValidator = z
+    .object({
+        email: emailField,
 
         password: z
-            .string()
-            .min(6, "Password must be at least 6 characters long")
-            .max(100, "Password is too long")
-            .optional(),
+            .string({
+                required_error: "Password is required",
+                invalid_type_error: "Password must be a string",
+            })
+            .min(1, "Password is required")
+            .max(100, "Password is too long"),
+    })
+    .merge(deviceInfoValidator)
+    .strict();
 
-        contactPhone: z
-            .string()
-            .trim()
-            .regex(/^(?:254|\+254|0)?([17]\d{8})$/, "Invalid Kenyan phone number format")
-            .optional(),
+// ============================================================================
+// PASSWORD RESET
+// ============================================================================
 
-        address: z
-            .string()
-            .trim()
-            .max(255, "Address is too long")
-            .optional()
-            .nullable(),
-
-        role: z.enum(["user", "admin", "organizer"]).optional(),
-
-        isActive: z.boolean().optional(),
-
-        emailVerified: z.boolean().optional(),
-
-        profileImageUrl: z
-            .string()
-            .url("Profile image must be a valid URL")
-            .optional()
-            .nullable(),
-
-        profile_picture: z
-            .string()
-            .url("Profile picture must be a valid URL")
-            .optional()
-            .nullable(),
+export const passwordResetRequestValidator = z
+    .object({
+        email: emailField,
     })
     .strict();
 
-// Type exports for your controllers / services
-export type TRegisterUser = z.infer<typeof registerUserValidator>;
-export type TUserLogIn = z.infer<typeof userLogInValidator>;
-export type TPasswordResetRequest = z.infer<typeof passwordResetRequestValidator>;
-export type TUpdatePassword = z.infer<typeof updatePasswordValidator>;
-export type TVerifyOtp = z.infer<typeof verifyOtpValidator>;
-export type TInsertUserInput = z.infer<typeof insertUserSchema>;
-export type TUpdateProfile = z.infer<typeof updateProfileSchema>;
-export type TUpdateAdminUser = z.infer<typeof updateAdminUserSchema>;
+export const updatePasswordValidator = z
+    .object({
+        newPassword: passwordField,
+    })
+    .strict();
+
+// ============================================================================
+// EMAIL VERIFICATION
+// ============================================================================
+
+export const verifyOtpValidator = z
+    .object({
+        email: emailField,
+
+        otp: z
+            .string({
+                required_error: "OTP code is required",
+                invalid_type_error: "OTP code must be a string",
+            })
+            .trim()
+            .length(6, "Confirmation code must be exactly 6 characters")
+            .regex(
+                /^\d{6}$/,
+                "Confirmation code must contain digits only"
+            ),
+    })
+    .strict();
+
+// ============================================================================
+// REFRESH TOKEN
+// ============================================================================
+
+/**
+ * Refresh tokens can come from:
+ *
+ * - HTTP-only refresh cookie (web).
+ * - Request body (mobile).
+ *
+ * The controller must ensure that at least one source contains a token.
+ */
+export const refreshTokenValidator = z
+    .object({
+        refreshToken: z
+            .string()
+            .trim()
+            .min(20, "Invalid refresh token")
+            .max(512, "Refresh token is too long")
+            .optional(),
+    })
+    .strict();
+
+// ============================================================================
+// USER CONTROLLER SCHEMAS
+// ============================================================================
+
+/**
+ * Used by createUser.
+ *
+ * Kept as a separate export for compatibility with existing imports.
+ */
+export const insertUserSchema = registerUserValidator;
+
+// ============================================================================
+// SELF-SERVICE PROFILE UPDATE
+// ============================================================================
+
+/**
+ * Users can update their own profile and preferences.
+ *
+ * Explicitly excluded:
+ * - email
+ * - password
+ * - role
+ * - isActive
+ * - emailVerified
+ * - maxConcurrentSessions
+ */
+export const updateProfileSchema = z
+    .object({
+        fullName: fullNameField.optional(),
+
+        timezone: timezoneField.optional(),
+
+        preferredCurrency: currencyField.optional(),
+
+        defaultPomodoroMinutes: z
+            .number({
+                invalid_type_error: "Focus duration must be a number",
+            })
+            .int("Must be a whole number")
+            .min(5, "Focus session must be at least 5 minutes")
+            .max(180, "Focus session cannot exceed 180 minutes")
+            .optional(),
+
+        defaultBreakMinutes: z
+            .number({
+                invalid_type_error: "Break duration must be a number",
+            })
+            .int("Must be a whole number")
+            .min(1, "Break must be at least 1 minute")
+            .max(60, "Break cannot exceed 60 minutes")
+            .optional(),
+
+        // Rule of Three: between 1 and 3 daily priorities.
+        dailyRuleOfThreeLimit: z
+            .number({
+                invalid_type_error: "Rule of Three limit must be a number",
+            })
+            .int("Must be a whole number")
+            .min(1, "Rule of Three limit must be between 1 and 3")
+            .max(3, "Rule of Three limit must be between 1 and 3")
+            .optional(),
+    })
+    .strict()
+    .refine(
+        (data) => Object.keys(data).length > 0,
+        "Provide at least one profile field to update"
+    );
+
+// ============================================================================
+// ADMIN USER UPDATE
+// ============================================================================
+
+/**
+ * Admins can update permitted account fields.
+ *
+ * The owner role cannot be assigned through this schema.
+ *
+ * Account status, email verification and password changes should also
+ * trigger their appropriate service-level workflows.
+ */
+export const updateAdminUserSchema = z
+    .object({
+        fullName: fullNameField.optional(),
+
+        email: emailField.optional(),
+
+        password: passwordField.optional(),
+
+        role: z
+            .enum(["member", "admin"])
+            .optional(),
+
+        isActive: z
+            .boolean()
+            .optional(),
+
+        emailVerified: z
+            .boolean()
+            .optional(),
+
+        maxConcurrentSessions: z
+            .number({
+                invalid_type_error: "Maximum sessions must be a number",
+            })
+            .int("Must be a whole number")
+            .min(1, "At least 1 session is required")
+            .max(10, "Cannot exceed 10 sessions")
+            .optional(),
+
+        timezone: timezoneField.optional(),
+
+        preferredCurrency: currencyField.optional(),
+
+        defaultPomodoroMinutes: z
+            .number()
+            .int()
+            .min(5)
+            .max(180)
+            .optional(),
+
+        defaultBreakMinutes: z
+            .number()
+            .int()
+            .min(1)
+            .max(60)
+            .optional(),
+
+        dailyRuleOfThreeLimit: z
+            .number()
+            .int()
+            .min(1)
+            .max(3)
+            .optional(),
+    })
+    .strict()
+    .refine(
+        (data) => Object.keys(data).length > 0,
+        "Provide at least one user field to update"
+    );
+
+// ============================================================================
+// EXPORTED TYPES
+// ============================================================================
+
+export type TRegisterUser = z.infer<
+    typeof registerUserValidator
+>;
+
+export type TDeviceInfo = z.infer<
+    typeof deviceInfoValidator
+>;
+
+export type TUserLogIn = z.infer<
+    typeof userLogInValidator
+>;
+
+export type TPasswordResetRequest = z.infer<
+    typeof passwordResetRequestValidator
+>;
+
+export type TUpdatePassword = z.infer<
+    typeof updatePasswordValidator
+>;
+
+export type TVerifyOtp = z.infer<
+    typeof verifyOtpValidator
+>;
+
+export type TRefreshToken = z.infer<
+    typeof refreshTokenValidator
+>;
+
+export type TInsertUserInput = z.infer<
+    typeof insertUserSchema
+>;
+
+export type TUpdateProfile = z.infer<
+    typeof updateProfileSchema
+>;
+
+export type TUpdateAdminUser = z.infer<
+    typeof updateAdminUserSchema
+>;

@@ -1,0 +1,93 @@
+
+@baseUrl = http://localhost:5080/api/auth
+@accessToken = YOUR_ACCESS_TOKEN
+@challengeId = YOUR_LOGIN_CHALLENGE_ID
+@deviceId = YOUR_DEVICE_ID
+
+### ============================================================
+### 1. GET LOGIN CHALLENGE
+### ============================================================
+
+GET {{baseUrl}}/login-challenges/{{challengeId}}
+Authorization: Bearer {{accessToken}}
+
+
+### ============================================================
+### 2. APPROVE LOGIN CHALLENGE
+### ============================================================
+
+POST {{baseUrl}}/login-challenges/{{challengeId}}/approve
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### ============================================================
+### 3. DENY LOGIN CHALLENGE
+### ============================================================
+
+POST {{baseUrl}}/login-challenges/{{challengeId}}/deny
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### ============================================================
+### 4. VERIFY LOGIN OTP
+### ============================================================
+
+POST {{baseUrl}}/login-challenges/verify-otp
+Content-Type: application/json
+
+{
+  "challengeId": "{{challengeId}}",
+  "otp": "123456",
+  "userId": "YOUR_USER_ID",
+  "targetDeviceId": "{{deviceId}}"
+}
+
+
+### ============================================================
+### 5. REGISTER DEVICE PUSH TOKEN
+### ============================================================
+
+POST {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "deviceId": "{{deviceId}}",
+  "platform": "android",
+  "expoPushToken": "ExponentPushToken[YOUR_EXPO_PUSH_TOKEN]"
+}
+
+
+### ============================================================
+### 6. LIST ACTIVE DEVICE PUSH TOKENS
+### ============================================================
+
+GET {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+
+
+### ============================================================
+### 7. LIST PUSH TOKENS BY DEVICE
+### ============================================================
+
+GET {{baseUrl}}/login-challenges/push-tokens?deviceId={{deviceId}}
+Authorization: Bearer {{accessToken}}
+
+
+### ============================================================
+### 8. DEACTIVATE DEVICE PUSH TOKEN
+### ============================================================
+
+PATCH {{baseUrl}}/login-challenges/push-tokens/deactivate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "deviceId": "{{deviceId}}"
+}

@@ -1,1405 +1,1681 @@
+// ============================================================================
+// GNH COMMAND — DRIZZLE SCHEMA (v2, fixed)
+// Dual auth: Clerk + custom JWT (rotating refresh tokens).
+// Single-owner enforced at DB level via partial unique index on 'owner' role.
+//
+// CONVENTIONS
+//  - Synced tables (mobile writes) carry updatedAt + deletedAt (soft delete).
+//    The client generates the UUID `id`, so inserts must accept a supplied id.
+//  - numeric() columns come back from Drizzle as STRINGS. Do money maths with a
+//    decimal library (decimal.js / big.js) or in SQL, never with JS floats.
+//  - Postgres does not auto-index FKs, so FK columns that are queried carry
+//    an explicit index.
+// ============================================================================
+
 import {
   pgTable,
-  serial,
+  pgEnum,
+  uuid,
   integer,
-  varchar,
   text,
+  boolean,
   timestamp,
-  decimal,
   date,
   time,
-  pgEnum,
-  boolean,
+  real,
+  numeric,
   jsonb,
-  uniqueIndex,
   index,
-} from "drizzle-orm/pg-core";
-import { relations, sql } from "drizzle-orm";
-import { check } from "drizzle-orm/pg-core";
+  uniqueIndex,
+  check,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
 
-// =======================
+// ============================================================================
+// SHARED COLUMN HELPERS (functions, so every table gets its own builder)
+// ============================================================================
+
+const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultNow().notNull();
+const updatedAt = () =>
+  timestamp('updated_at', { withTimezone: true }).defaultNow().notNull().$onUpdate(() => new Date());
+const deletedAt = () => timestamp('deleted_at', { withTimezone: true });
+
+// ============================================================================
 // ENUMS
-// =======================
+// ============================================================================
 
-export const eventCategoryEnum = pgEnum("event_category", [
-  "music",
-  "conference",
-  "workshop",
-  "festival",
-  "sports",
-  "arts_theatre",
-  "networking",
-  "nightlife",
-  "charity",
-  "exhibition",
-  "religious",
-  "food_drink",
-  "technology",
-  "comedy",
-  "other"
+export const userRoleEnum = pgEnum('user_role', ['owner', 'member', 'admin']);
+export const authProviderEnum = pgEnum('auth_provider', ['clerk', 'local']);
+export const loginChallengeStatusEnum = pgEnum('login_challenge_status', [
+  'pending', 'approved', 'denied', 'expired',
+]);
+export const pushPlatformEnum = pgEnum('push_platform', ['ios', 'android', 'web']);
+
+export const shiftModeEnum = pgEnum('shift_mode', ['day', 'night']);
+export const energyLevelEnum = pgEnum('energy_level', ['high', 'normal', 'tired']);
+export const taskPriorityEnum = pgEnum('task_priority', ['low', 'medium', 'high', 'critical']);
+export const taskStatusEnum = pgEnum('task_status', ['todo', 'in_progress', 'blocked', 'done', 'rolled_over']);
+
+export const incomeSourceEnum = pgEnum('income_source', ['salary', 'freelance', 'product', 'other']);
+export const invoiceStatusEnum = pgEnum('invoice_status', ['draft', 'sent', 'paid', 'overdue', 'cancelled']);
+export const paymentGatewayEnum = pgEnum('payment_gateway', ['mpesa_daraja', 'paystack', 'stripe', 'cash', 'bank']);
+// 'transfer' = money moved into/out of a savings bucket; excluded from income/expense totals.
+export const transactionTypeEnum = pgEnum('transaction_type', ['income', 'expense', 'transfer']);
+export const stkRequestStatusEnum = pgEnum('stk_request_status', [
+  'pending', 'success', 'failed', 'cancelled', 'timeout',
 ]);
 
-export const roleEnum = pgEnum("role", ["user", "admin", "organizer"]);
-export const orgRoleEnum = pgEnum("orgRole", ["owner", "admin", "manager","scanner"]);
-export const bookingStatusEnum = pgEnum("bookingStatus", ["Pending", "Confirmed", "Cancelled", "Refunded"]);
-export const paymentStatusEnum = pgEnum("paymentStatus", ["Pending", "Completed", "Failed", "Paid", "Refunded", "PartiallyRefunded"]);
-
-export const venueStatusEnum = pgEnum("venueStatus", ["available", "booked"]);
-export const eventStatusEnum = pgEnum("event_status", [
-  "draft",
-  "published",
-  "upcoming",
-  "ongoing",
-  "completed",
-  "cancelled",
-  "postponed",
-]);
-export const mediaTypeEnum = pgEnum("mediaType", ["image", "video"]);
-export const payoutStatusEnum = pgEnum("payoutStatus", [
-  "Pending", "Processing", "Completed", "Failed", "Reversed", 
-]);
-export const transferStatusEnum = pgEnum("transferStatus", ["unassigned", "pending_claim", "transferred"]);
-export const notificationTypeEnum = pgEnum("notificationType", [
-  "ticket_assigned",
-  "ticket_transferred",
-  "gate_checkin",
-  "booking_confirmation",
-  "refund_issued",
-  "password_reset",
+export const projectStatusEnum = pgEnum('project_status', ['active', 'frozen', 'maintenance', 'shipped', 'archived']);
+export const boardColumnEnum = pgEnum('board_column', ['backlog', 'in_progress', 'testing', 'done']);
+export const ventureNoteKindEnum = pgEnum('venture_note_kind', [
+  'brand_asset', 'registration_step', 'milestone', 'strategy', 'other',
 ]);
 
-export const verificationStatusEnum = pgEnum("verification_status", [
-  "pending",
-  "in_progress",
-  "resubmission_requested",
-  "approved",
-  "rejected",
-  "suspended",
+export const monitorTargetTypeEnum = pgEnum('monitor_target_type', ['website', 'api', 'vps_node', 'pm2_process', 'ssl_cert']);
+export const healthStatusEnum = pgEnum('health_status', ['up', 'degraded', 'down', 'unknown']);
+export const alertChannelEnum = pgEnum('alert_channel', ['telegram', 'email', 'both']);
+export const securityEventTypeEnum = pgEnum('security_event_type', [
+  'ssh_failed_login', 'ssh_invalid_user', 'ssh_login_success', 'other',
 ]);
 
-export const entityTypeEnum = pgEnum("entity_type", ["individual", "corporate"]);
+export const studyStatusEnum = pgEnum('study_status', ['planned', 'in_progress', 'completed', 'paused']);
+export const studyFormatEnum = pgEnum('study_format', ['course', 'book', 'lab', 'video', 'article']);
+export const reviewPeriodEnum = pgEnum('review_period', ['weekly', 'monthly']);
+export const vaultItemTypeEnum = pgEnum('vault_item_type', ['id_scan', 'certificate', 'degree', 'env_backup', 'ssh_key', 'credential', 'other']);
+export const billingCycleEnum = pgEnum('billing_cycle', ['monthly', 'quarterly', 'yearly', 'one_time']);
+export const mediaAlbumTypeEnum = pgEnum('media_album_type', ['personal', 'project', 'field_work', 'receipt', 'milestone']);
+export const ruleCategoryEnum = pgEnum('rule_category', ['freelance_pricing', 'client_red_flag', 'engineering_standard', 'life_goal']);
+export const gearStatusEnum = pgEnum('gear_status', ['healthy', 'needs_service', 'repairing', 'retired', 'wishlist']);
+export const gearCategoryEnum = pgEnum('gear_category', ['laptop', 'phone', 'router', 'tool', 'other']);
+export const commChannelEnum = pgEnum('comm_channel', ['whatsapp', 'email', 'call', 'sms', 'telegram']);
+export const brainDumpConversionEnum = pgEnum('brain_dump_conversion', ['task', 'board_item', 'milestone', 'snippet', 'note']);
+export const notificationStatusEnum = pgEnum('notification_status', ['pending', 'sent', 'failed', 'suppressed']);
+export const notificationCategoryEnum = pgEnum('notification_category', [
+  'monitor_down', 'monitor_recovery', 'ssl_expiry', 'renewal', 'followup',
+  'burnout_warning', 'backup_check', 'login_challenge',
+  'security_event', 'document_expiry',
+]);
+export const offlineOperationEnum = pgEnum('offline_operation', ['create', 'update', 'delete']);
+export const authTokenPurposeEnum = pgEnum('auth_token_purpose', ['password_reset', 'email_verification']);
 
-export const notificationChannelEnum = pgEnum("notificationChannel", ["email", "sms", "whatsapp"]);
-export const refundStatusEnum = pgEnum("refundStatus", ["Pending", "Processing", "Completed", "Failed", "Rejected"]);
+// ============================================================================
+// SECTION 2 — AUTH: USERS, SETTINGS, IDENTITIES, SESSIONS, REFRESH TOKENS
+// ============================================================================
 
-export const refundReasonTypeEnum = pgEnum("refundReasonType", ["EventCancelled",  "EventPostponed",  "MaterialChange",  "Other",]);
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull().unique(), // canonical business email (unique constraint = the index)
+    role: userRoleEnum('role').notNull().default('member'),
+    maxConcurrentSessions: integer('max_concurrent_sessions').notNull().default(2),
+    timezone: text('timezone').notNull().default('Africa/Nairobi'),
+    preferredCurrency: text('preferred_currency').notNull().default('KES'),
+    defaultPomodoroMinutes: integer('default_pomodoro_minutes').notNull().default(45),
+    defaultBreakMinutes: integer('default_break_minutes').notNull().default(10),
+    dailyRuleOfThreeLimit: integer('daily_rule_of_three_limit').notNull().default(3),
+    isActive: boolean('is_active').notNull().default(true),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // Single-owner lock: at most one 'owner' row can exist in the entire DB.
+    uniqueIndex('users_single_owner_idx')
+      .on(t.role)
+      .where(sql`role = 'owner'`),
+    check('users_rule3_limit_range', sql`daily_rule_of_three_limit BETWEEN 1 AND 3`),
+    check('users_max_sessions_positive', sql`max_concurrent_sessions >= 1`),
+  ]
+);
 
-export const ticketLifecycleStatusEnum = pgEnum("ticket_lifecycle_status", ["Valid","Refunded","Cancelled",]);
+/**
+ * Per-user settings that several modules need: notification targets, quiet hours,
+ * hydration/meal reminder times, burnout thresholds, and the vault's secondary PIN.
+ * One row per user.
+ */
+export const userSettings = pgTable(
+  'user_settings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    telegramChatId: text('telegram_chat_id'),
+    notificationEmail: text('notification_email'),
+    quietHoursStart: time('quiet_hours_start'),
+    quietHoursEnd: time('quiet_hours_end'),
+    hydrationReminderTimes: text('hydration_reminder_times').array().notNull().default([]), // 'HH:MM'
+    mealReminderTimes: text('meal_reminder_times').array().notNull().default([]),           // 'HH:MM'
+    sleepWarningThresholdHours: real('sleep_warning_threshold_hours').notNull().default(6),
+    sleepWarningConsecutiveNights: integer('sleep_warning_consecutive_nights').notNull().default(2),
+    // Vault secondary lock (Argon2id hash of the PIN) + brute-force lockout.
+    vaultPinHash: text('vault_pin_hash'),
+    vaultPinFailedAttempts: integer('vault_pin_failed_attempts').notNull().default(0),
+    vaultLockedUntil: timestamp('vault_locked_until', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  }
+);
 
-// =======================
-// USERS
-// =======================
-export const users = pgTable("users", {
-  digitalId: serial("digitalId").primaryKey(),
-  clerkId: varchar("clerkId", { length: 255 }), // CLERK: added, links this row to the Clerk user
-  firstName: varchar("firstName", { length: 255 }).notNull(),
-  lastName: varchar("lastName", { length: 255 }).notNull(),
-  email: varchar("email", { length: 255 }).notNull().unique(),
-  emailVerified: boolean("emailVerified").notNull().default(false),
-  confirmationCode: varchar("confirmationCode", { length: 255 }).default(""),
-  password: varchar("password", { length: 255 }),
-  contactPhone: varchar("contactPhone", { length: 20 }).unique(), // CLERK: .notNull() removed, Google/Microsoft sign-ups have no phone yet
-  address: text("address"),
-  city: varchar("city", { length: 100 }),
-  country: varchar("country", { length: 100 }).default("Kenya"),
-  profileImageUrl: text("profileImageUrl"),
-  role: roleEnum("role").notNull().default("user"),
-  isActive: boolean("isActive").notNull().default(true),
+/**
+ * One row per (user, auth method).
+ * A single user can hold BOTH a Clerk identity and a local password identity.
+ */
+export const userAuthIdentities = pgTable(
+  'user_auth_identities',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: authProviderEnum('provider').notNull(),
+    providerUserId: text('provider_user_id').notNull(), // clerk user_id OR 'local:' + lower(email)
+    email: text('email'),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    passwordHash: text('password_hash'),                // Argon2id; NULL for clerk
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    isPrimary: boolean('is_primary').notNull().default(false),
+    // Brute-force protection for local (password) identities.
+    failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('auth_identities_provider_uid_idx').on(t.provider, t.providerUserId),
+    uniqueIndex('auth_identities_user_provider_idx').on(t.userId, t.provider),
+    // At most one primary identity per user.
+    uniqueIndex('auth_identities_one_primary_idx')
+      .on(t.userId)
+      .where(sql`is_primary = true`),
+    index('auth_identities_email_idx').on(t.email),
+    check(
+      'auth_identities_password_presence',
+      sql`(provider = 'local' AND password_hash IS NOT NULL) OR (provider = 'clerk' AND password_hash IS NULL)`
+    ),
+  ]
+);
 
-  passwordResetToken: varchar("passwordResetToken", { length: 255 }),
-  passwordResetExpiresAt: timestamp("passwordResetExpiresAt"),
-  failedLoginAttempts: integer("failedLoginAttempts").notNull().default(0),
-  lockedUntil: timestamp("lockedUntil"),
-  lastLoginAt: timestamp("lastLoginAt"),
+/**
+ * Device/session tracking — SHARED for both auth paths.
+ * `isDefaultDevice` lives ONLY here (single source of truth); push tokens join via deviceId.
+ */
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clerkSessionId: text('clerk_session_id'),
+    deviceId: text('device_id').notNull(),
+    deviceName: text('device_name'),
+    clientApp: text('client_app').notNull().default('mobile'), // 'web' | 'mobile'
+    isDefaultDevice: boolean('is_default_device').notNull().default(false),
+    deviceInfo: text('device_info'),
+    ipAddress: text('ip_address'),
+    lastActiveAt: timestamp('last_active_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('user_sessions_user_idx').on(t.userId),
+    index('user_sessions_user_active_idx').on(t.userId, t.revokedAt, t.expiresAt),
+    uniqueIndex('user_sessions_clerk_idx')
+      .on(t.clerkSessionId)
+      .where(sql`clerk_session_id IS NOT NULL`),
+    // One live session per device; a new login on the same device must revoke the old one first.
+    uniqueIndex('user_sessions_user_device_live_idx')
+      .on(t.userId, t.deviceId)
+      .where(sql`revoked_at IS NULL`),
+    // One default device per user (among live sessions).
+    uniqueIndex('user_sessions_one_default_idx')
+      .on(t.userId)
+      .where(sql`is_default_device = true AND revoked_at IS NULL`),
+  ]
+);
 
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    emailIdx: index("user_email_idx").on(table.email),
-    phoneIdx: index("user_phone_idx").on(table.contactPhone),
-    resetTokenIdx: uniqueIndex("user_reset_token_idx").on(table.passwordResetToken),
-    clerkIdIdx: uniqueIndex("user_clerk_id_idx").on(table.clerkId), // CLERK: added
-  };
-});
+/**
+ * Custom-JWT refresh tokens. Access tokens are stateless (15 min, not stored).
+ * Refresh tokens rotate on every use; `familyId` groups a login chain so a
+ * replayed token revokes the whole family (reuse detection).
+ */
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => userSessions.id, { onDelete: 'cascade' }),
+    familyId: uuid('family_id').notNull(),
+    tokenHash: text('token_hash').notNull(), // sha256 of opaque token
+    replacedByTokenId: uuid('replaced_by_token_id').references((): AnyPgColumn => refreshTokens.id, {
+      onDelete: 'set null',
+    }),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedReason: text('revoked_reason'), // 'logout' | 'rotation' | 'reuse_detected' | 'admin'
+  },
+  (t) => [
+    uniqueIndex('refresh_tokens_hash_idx').on(t.tokenHash),
+    index('refresh_tokens_user_idx').on(t.userId, t.revokedAt),
+    index('refresh_tokens_family_idx').on(t.familyId),
+    index('refresh_tokens_session_idx').on(t.sessionId),
+  ]
+);
 
-// =======================
-// REFRESH TOKENS
-// =======================
+/**
+ * Short-lived one-time secrets: password-reset tokens and email-verification codes.
+ * Only an HMAC of the secret is stored (never the raw value). `attemptCount`
+ * throttles guessing of short numeric codes.
+ */
+export const authTokens = pgTable(
+  'auth_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: authTokenPurposeEnum('purpose').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('auth_tokens_hash_idx').on(t.tokenHash),
+    index('auth_tokens_user_purpose_idx').on(t.userId, t.purpose, t.consumedAt),
+    index('auth_tokens_expires_idx').on(t.expiresAt),
+  ]
+);
 
-export const refreshTokens = pgTable("refresh_tokens", {
-  tokenId: serial("tokenId").primaryKey(),
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "cascade" }).notNull(),
-  tokenHash: varchar("tokenHash", { length: 255 }).notNull().unique(),
-  deviceInfo: varchar("deviceInfo", { length: 255 }),
-  ipAddress: varchar("ipAddress", { length: 64 }),
-  isRevoked: boolean("isRevoked").notNull().default(false),
-  expiresAt: timestamp("expiresAt").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    userIdx: index("refresh_token_user_idx").on(table.digitalId),
-    tokenHashIdx: uniqueIndex("refresh_token_hash_idx").on(table.tokenHash),
-  };
-});
+/**
+ * NOTE: hash `otpCodeHash` with HMAC-SHA256 using a server-side secret (a plain
+ * sha256 of a 6-digit code is trivially brute-forced if the DB leaks), and rely
+ * on attemptCount/maxAttempts to stop online guessing.
+ */
+export const loginChallenges = pgTable(
+  'login_challenges',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    notifiedSessionId: uuid('notified_session_id').references(() => userSessions.id, { onDelete: 'set null' }),
+    targetDeviceId: text('target_device_id').notNull(),
+    targetDeviceName: text('target_device_name'),
+    targetApp: text('target_app').notNull().default('other_app'),
+    ipAddress: text('ip_address'),
+    otpCodeHash: text('otp_code_hash').notNull(),
+    status: loginChallengeStatusEnum('status').notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    defaultDeviceNotifiedAt: timestamp('default_device_notified_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('login_challenges_user_status_idx').on(t.userId, t.status),
+    index('login_challenges_expires_idx').on(t.expiresAt),
+  ]
+);
 
-// organizerVerifications   table
+export const devicePushTokens = pgTable(
+  'device_push_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id').references(() => userSessions.id, { onDelete: 'set null' }),
+    deviceId: text('device_id').notNull(),
+    platform: pushPlatformEnum('platform').notNull(),
+    expoPushToken: text('expo_push_token').notNull().unique(),
+    // default-device flag removed: it lives on user_sessions (join by deviceId).
+    isActive: boolean('is_active').notNull().default(true),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('device_push_user_device_idx').on(t.userId, t.deviceId),
+    index('device_push_user_active_idx').on(t.userId, t.isActive),
+  ]
+);
 
-export const organizerVerifications = pgTable("organizer_verifications", {
-  id: serial("id").primaryKey(),
-  
-  userId: integer("digitalId")
-    .notNull()
-    .references(() => users.digitalId, { onDelete: "cascade" }),
-    
-  orgId: integer("orgId")
-    .references(() => organizations.orgId, { onDelete: "cascade" }),
+// ============================================================================
+// CAT 1, 6, 9, 10, 13, 15 — ROUTINE, BRAIN DUMP, HEALTH, PRIORITY, FIELD NOTES, RE-ENTRY
+// ============================================================================
 
-  entityType: entityTypeEnum("entityType").default("individual").notNull(),
-  legalFullName: varchar("legalFullName", { length: 255 }).notNull(),
+export const dailyTasks = pgTable(
+  'daily_tasks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(), // client may supply (offline create)
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    rolledOverFromId: uuid('rolled_over_from_id').references((): AnyPgColumn => dailyTasks.id, {
+      onDelete: 'set null',
+    }),
+    title: text('title').notNull(),
+    notes: text('notes'),
+    shiftMode: shiftModeEnum('shift_mode').notNull().default('night'),
+    priority: taskPriorityEnum('priority').notNull().default('medium'),
+    status: taskStatusEnum('status').notNull().default('todo'),
+    isHeavyTask: boolean('is_heavy_task').notNull().default(true),
+    isRuleOfThree: boolean('is_rule_of_three').notNull().default(false),
+    ruleOfThreeOrder: integer('rule_of_three_order'),
+    scheduledDate: date('scheduled_date').notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(45),
+    actualMinutes: integer('actual_minutes').default(0),
+    rolloverReason: text('rollover_reason'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('daily_tasks_user_date_idx').on(t.userId, t.scheduledDate),
+    index('daily_tasks_user_rule3_idx').on(t.userId, t.scheduledDate, t.isRuleOfThree),
+    index('daily_tasks_project_idx').on(t.projectId),
+    index('daily_tasks_sync_idx').on(t.userId, t.updatedAt),
+    // Rule-of-3 slots unique per user/day (soft-deleted rows don't hold a slot).
+    uniqueIndex('daily_tasks_rule3_slot_idx')
+      .on(t.userId, t.scheduledDate, t.ruleOfThreeOrder)
+      .where(sql`is_rule_of_three = true AND rule_of_three_order IS NOT NULL AND deleted_at IS NULL`),
+    check(
+      'daily_tasks_rule3_order_range',
+      sql`rule_of_three_order IS NULL OR rule_of_three_order BETWEEN 1 AND 3`
+    ),
+  ]
+);
 
-  idFrontUrl: text("idFrontUrl").notNull(),
-  idBackUrl: text("idBackUrl").notNull(),
-  selfiePhotos: text("selfiePhotos").array().notNull(),
+export const energyCheckIns = pgTable(
+  'energy_check_ins',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    checkInDate: date('check_in_date').notNull(),
+    shiftMode: shiftModeEnum('shift_mode').notNull().default('day'),
+    energyLevel: energyLevelEnum('energy_level').notNull(),
+    note: text('note'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    uniqueIndex('energy_check_ins_user_date_idx')
+      .on(t.userId, t.checkInDate)
+      .where(sql`deleted_at IS NULL`),
+    index('energy_check_ins_sync_idx').on(t.userId, t.updatedAt),
+  ]
+);
 
-  businessRegistrationDocUrl: text("businessRegistrationDocUrl"),
-  taxComplianceCertUrl: text("taxComplianceCertUrl"),
+export const focusSessions = pgTable(
+  'focus_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id').references(() => dailyTasks.id, { onDelete: 'set null' }),
+    focusMinutes: integer('focus_minutes').notNull().default(45),
+    breakMinutes: integer('break_minutes').notNull().default(10),
+    completedFullCycle: boolean('completed_full_cycle').notNull().default(false),
+    summaryNote: text('summary_note'),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('focus_sessions_user_started_idx').on(t.userId, t.startedAt),
+    index('focus_sessions_task_idx').on(t.taskId),
+    index('focus_sessions_sync_idx').on(t.userId, t.updatedAt),
+  ]
+);
 
-  idFrontRejected: boolean("idFrontRejected").notNull().default(false),
-  idFrontComment: text("idFrontComment"),
+export const brainDumps = pgTable(
+  'brain_dumps',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    content: text('content').notNull(),
+    tags: text('tags').array().notNull().default([]),
+    isProcessed: boolean('is_processed').notNull().default(false),
+    convertedToType: brainDumpConversionEnum('converted_to_type'),
+    convertedToId: uuid('converted_to_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('brain_dumps_user_processed_idx').on(t.userId, t.isProcessed),
+    index('brain_dumps_sync_idx').on(t.userId, t.updatedAt),
+  ]
+);
 
-  idBackRejected: boolean("idBackRejected").notNull().default(false),
-  idBackComment: text("idBackComment"),
+/** Field-work notes logged offline from the mobile app (Cat 13). */
+export const fieldNotes = pgTable(
+  'field_notes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    title: text('title'),
+    body: text('body').notNull(),
+    noteDate: date('note_date').notNull(),
+    tags: text('tags').array().notNull().default([]),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('field_notes_user_date_idx').on(t.userId, t.noteDate),
+    index('field_notes_project_idx').on(t.projectId),
+    index('field_notes_sync_idx').on(t.userId, t.updatedAt),
+    index('field_notes_tags_gin').using('gin', t.tags),
+  ]
+);
 
-  selfiesRejected: boolean("selfiesRejected").notNull().default(false),
-  selfiesComment: text("selfiesComment"),
+export const healthLogs = pgTable(
+  'health_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    logDate: date('log_date').notNull(),
+    sleepHours: real('sleep_hours'),
+    burnoutWarningTriggered: boolean('burnout_warning_triggered').notNull().default(false),
+    waterGlasses: integer('water_glasses').notNull().default(0),
+    mealsLogged: integer('meals_logged').notNull().default(0),
+    workedOut: boolean('worked_out').notNull().default(false),
+    workoutNote: text('workout_note'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    uniqueIndex('health_logs_user_date_idx')
+      .on(t.userId, t.logDate)
+      .where(sql`deleted_at IS NULL`),
+    index('health_logs_sync_idx').on(t.userId, t.updatedAt),
+    check('health_logs_sleep_range', sql`sleep_hours IS NULL OR (sleep_hours >= 0 AND sleep_hours <= 24)`),
+  ]
+);
 
-  businessDocRejected: boolean("businessDocRejected").notNull().default(false),
-  businessDocComment: text("businessDocComment"),
+export const contextBookmarks = pgTable(
+  'context_bookmarks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    contextLabel: text('context_label').notNull(),
+    lastFileOrArea: text('last_file_or_area'),
+    lastStopSummary: text('last_stop_summary').notNull(),
+    nextResumeCommand: text('next_resume_command'),
+    blockerNote: text('blocker_note'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>(),
+    isResolved: boolean('is_resolved').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('context_bookmarks_user_resolved_idx').on(t.userId, t.isResolved),
+    index('context_bookmarks_project_idx').on(t.projectId),
+    index('context_bookmarks_sync_idx').on(t.userId, t.updatedAt),
+  ]
+);
 
-  taxCertRejected: boolean("taxCertRejected").notNull().default(false),
-  taxCertComment: text("taxCertComment"),
+// ============================================================================
+// CAT 2 & 12 — MONEY, INVOICES, M-PESA, SAVINGS, SUBSCRIPTIONS, PAYMENT EVENTS
+// ============================================================================
 
-  status: verificationStatusEnum("status").default("pending").notNull(),
-  adminComment: text("adminComment"),
+export const clients = pgTable(
+  'clients',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    company: text('company'),
+    email: text('email'),
+    phone: text('phone'),
+    currency: text('currency').notNull().default('KES'),
+    notes: text('notes'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('clients_user_idx').on(t.userId)]
+);
 
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    userVerifIdx: index("organizer_verif_user_idx").on(table.userId),
-    orgVerifIdx: index("organizer_verif_org_idx").on(table.orgId),
-    statusIdx: index("organizer_verif_status_idx").on(table.status),
-  };
-});
+export const invoices = pgTable(
+  'invoices',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // RESTRICT: you can't delete a client that still has invoices (financial records).
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'restrict' }),
+    invoiceNumber: text('invoice_number').notNull(),
+    title: text('title').notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    amountPaid: numeric('amount_paid', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('KES'),
+    status: invoiceStatusEnum('status').notNull().default('draft'),
+    gateway: paymentGatewayEnum('gateway').default('mpesa_daraja'),
+    paymentReference: text('payment_reference'),
+    issuedDate: date('issued_date').notNull(),
+    dueDate: date('due_date').notNull(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('invoices_user_number_idx').on(t.userId, t.invoiceNumber),
+    index('invoices_user_status_idx').on(t.userId, t.status),
+    index('invoices_status_due_idx').on(t.status, t.dueDate),
+    index('invoices_client_idx').on(t.clientId),
+    check('invoices_amount_positive', sql`amount > 0`),
+    check('invoices_paid_within_amount', sql`amount_paid >= 0 AND amount_paid <= amount`),
+    check('invoices_due_after_issue', sql`due_date >= issued_date`),
+  ]
+);
 
-// =======================
-// SAAS: ORGANIZATIONS
-// =======================
+/**
+ * M-Pesa STK Push request ledger. The Daraja callback carries only
+ * MerchantRequestID/CheckoutRequestID (no invoice id), so this table is how a
+ * callback is matched back to its invoice.
+ */
+export const mpesaStkRequests = pgTable(
+  'mpesa_stk_requests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    invoiceId: uuid('invoice_id')
+      .notNull()
+      .references(() => invoices.id, { onDelete: 'restrict' }),
+    merchantRequestId: text('merchant_request_id').notNull(),
+    checkoutRequestId: text('checkout_request_id').notNull(),
+    phoneNumber: text('phone_number').notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    status: stkRequestStatusEnum('status').notNull().default('pending'),
+    resultCode: integer('result_code'),
+    resultDesc: text('result_desc'),
+    mpesaReceiptNumber: text('mpesa_receipt_number'),
+    rawCallback: jsonb('raw_callback'),
+    createdAt: createdAt(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('mpesa_stk_checkout_idx').on(t.checkoutRequestId),
+    uniqueIndex('mpesa_stk_receipt_idx')
+      .on(t.mpesaReceiptNumber)
+      .where(sql`mpesa_receipt_number IS NOT NULL`),
+    index('mpesa_stk_invoice_idx').on(t.invoiceId),
+    index('mpesa_stk_status_idx').on(t.status, t.createdAt),
+    check('mpesa_stk_amount_positive', sql`amount > 0`),
+  ]
+);
 
-export const organizations = pgTable("organizations", {
-  orgId: serial("orgId").primaryKey(),
-  name: varchar("name", { length: 255 }).notNull(),
-  slug: varchar("slug", { length: 255 }).notNull().unique(),
-  supportEmail: varchar("supportEmail", { length: 255 }),
-  supportPhone: varchar("supportPhone", { length: 20 }),
-  logoUrl: text("logoUrl"),
-  
-  payoutPhone: varchar("payoutPhone", { length: 20 }),
-  payoutType: varchar("payoutType", { length: 50 }).default("mpesa_phone"),
+/**
+ * Every inbound webhook is persisted before processing — audit trail AND
+ * idempotency source of truth. If `(provider, providerEventId)` already exists,
+ * the handler short-circuits with 200 OK.
+ */
+export const paymentEvents = pgTable(
+  'payment_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    provider: paymentGatewayEnum('provider').notNull(),
+    providerEventId: text('provider_event_id').notNull(),
+    invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    amount: numeric('amount', { precision: 12, scale: 2 }),
+    currency: text('currency'),
+    rawPayload: jsonb('raw_payload').notNull(),
+    signatureValid: boolean('signature_valid').notNull().default(false),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    processingError: text('processing_error'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('payment_events_provider_event_idx').on(t.provider, t.providerEventId),
+    index('payment_events_invoice_idx').on(t.invoiceId),
+  ]
+);
 
-  commissionPercentage: decimal("commissionPercentage", { precision: 5, scale: 2 }).notNull().default("5.00"),
-  
-  isVerified: boolean("isVerified").notNull().default(false),
-  isActive: boolean("isActive").notNull().default(true),
-  
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    slugIdx: index("org_slug_idx").on(table.slug),
-    phoneIdx: index("org_phone_idx").on(table.supportPhone),
-  };
-});
+export const savingsBuckets = pgTable(
+  'savings_buckets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    targetAmount: numeric('target_amount', { precision: 12, scale: 2 }).notNull(),
+    // Cached value: update it in the SAME DB transaction as the 'transfer' money_transaction.
+    currentAmount: numeric('current_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('KES'),
+    targetDate: date('target_date'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('savings_buckets_user_idx').on(t.userId),
+    check('savings_target_positive', sql`target_amount > 0`),
+    check('savings_current_nonnegative', sql`current_amount >= 0`),
+  ]
+);
 
-// =======================
-// SAAS: ORGANIZATION MEMBERS (RBAC)
-// =======================
+export const moneyTransactions = pgTable(
+  'money_transactions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    savingsBucketId: uuid('savings_bucket_id').references(() => savingsBuckets.id, { onDelete: 'set null' }),
+    type: transactionTypeEnum('type').notNull(),
+    incomeSource: incomeSourceEnum('income_source'),
+    categoryLabel: text('category_label').notNull(),
+    description: text('description'),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('KES'),
+    gateway: paymentGatewayEnum('gateway'),
+    externalRef: text('external_ref'),
+    transactionDate: date('transaction_date').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('money_tx_user_date_idx').on(t.userId, t.transactionDate),
+    index('money_tx_user_type_idx').on(t.userId, t.type),
+    index('money_tx_invoice_idx').on(t.invoiceId),
+    index('money_tx_bucket_idx').on(t.savingsBucketId),
+    // Webhook idempotency: one transaction per (gateway, external ref).
+    uniqueIndex('money_tx_gateway_ref_idx')
+      .on(t.gateway, t.externalRef)
+      .where(sql`external_ref IS NOT NULL AND gateway IS NOT NULL`),
+    check('money_tx_amount_positive', sql`amount > 0`),
+    check('money_tx_income_source_only_income', sql`type = 'income' OR income_source IS NULL`),
+  ]
+);
 
-export const organizationMembers = pgTable("organization_members", {
-  memberId: serial("memberId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull(),
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "cascade" }).notNull(),
-  orgRole: orgRoleEnum("orgRole").notNull().default("scanner"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    orgUserIdx: uniqueIndex("org_member_org_user_idx").on(table.orgId, table.digitalId),
-    orgIdx: index("org_member_org_idx").on(table.orgId),
-    userIdx: index("org_member_user_idx").on(table.digitalId),
-  };
-});
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    provider: text('provider'),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('KES'),
+    billingCycle: billingCycleEnum('billing_cycle').notNull().default('monthly'),
+    nextRenewalDate: date('next_renewal_date').notNull(),
+    alertDaysBefore: integer('alert_days_before').notNull().default(3),
+    lastAlertSentAt: timestamp('last_alert_sent_at', { withTimezone: true }),
+    autoRenew: boolean('auto_renew').notNull().default(true),
+    isActive: boolean('is_active').notNull().default(true),
+    notes: text('notes'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('subscriptions_renewal_job_idx').on(t.isActive, t.nextRenewalDate),
+    index('subscriptions_user_idx').on(t.userId),
+    check('subscriptions_amount_nonnegative', sql`amount >= 0`),
+    check('subscriptions_alert_days_range', sql`alert_days_before BETWEEN 0 AND 60`),
+  ]
+);
 
-// =======================
-// SAAS: EVENT STAFF
-// =======================
+// ============================================================================
+// CAT 3, 4, 16, 17 — PROJECTS, WATCHDOG, NOTIFICATIONS, COMMS, GEAR
+// ============================================================================
 
-export const eventStaff = pgTable("event_staff", {
-  staffId: serial("staffId").primaryKey(),
-  eventId: integer("eventId").references(() => events.eventId, { onDelete: "cascade" }).notNull(),
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "cascade" }).notNull(),
-  assignedGate: varchar("assignedGate", { length: 100 }).default("Main Gate"),
-  isActive: boolean("isActive").notNull().default(true),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    eventUserIdx: uniqueIndex("event_staff_event_user_idx").on(table.eventId, table.digitalId),
-    eventIdx: index("event_staff_event_idx").on(table.eventId),
-  };
-});
+export const projects = pgTable(
+  'projects',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    slug: text('slug').notNull(),
+    description: text('description'),
+    // Freeze state = status 'frozen' + frozenUntil (no separate isFrozen flag).
+    status: projectStatusEnum('status').notNull().default('active'),
+    frozenUntil: date('frozen_until'),
+    isVentureVault: boolean('is_venture_vault').notNull().default(false),
+    repoUrl: text('repo_url'),
+    liveUrl: text('live_url'),
+    techStack: text('tech_stack').array().notNull().default([]),
+    nextThreeActions: text('next_three_actions').array().notNull().default([]),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('projects_user_slug_idx').on(t.userId, t.slug),
+    index('projects_user_status_idx').on(t.userId, t.status),
+    index('projects_client_idx').on(t.clientId),
+    check('projects_frozen_until_needs_status', sql`frozen_until IS NULL OR status = 'frozen'`),
+  ]
+);
 
-// =======================
-// SAAS: WALLETS
-// =======================
+export const projectBoardItems = pgTable(
+  'project_board_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    details: text('details'),
+    column: boardColumnEnum('column').notNull().default('backlog'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('project_board_items_project_col_idx').on(t.projectId, t.column)]
+);
 
-export const wallets = pgTable("wallets", {
-  walletId: serial("walletId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull().unique(),
-  balance: decimal("balance", { precision: 12, scale: 2 }).notNull().default("0.00"),
-  pendingBalance: decimal("pendingBalance", { precision: 12, scale: 2 }).notNull().default("0.00"),
-  totalEarned: decimal("totalEarned", { precision: 12, scale: 2 }).notNull().default("0.00"),
-  totalRefunded: decimal("totalRefunded", { precision: 12, scale: 2 }).notNull().default("0.00"),
-  currency: varchar("currency", { length: 10 }).notNull().default("KES"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    orgIdx: index("wallet_org_idx").on(table.orgId),
-  };
-});
+/**
+ * Stack Group / venture vision vault content (brand assets, registration steps,
+ * long-term milestones, strategy notes). Link to the project flagged isVentureVault.
+ */
+export const ventureNotes = pgTable(
+  'venture_notes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+    kind: ventureNoteKindEnum('kind').notNull().default('strategy'),
+    title: text('title').notNull(),
+    body: text('body'),
+    isDone: boolean('is_done').notNull().default(false),
+    dueDate: date('due_date'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('venture_notes_user_kind_idx').on(t.userId, t.kind),
+    index('venture_notes_project_idx').on(t.projectId),
+  ]
+);
 
-// =======================
-// SAAS: PAYOUTS
-// =======================
+export const codeSnippets = pgTable(
+  'code_snippets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    languageOrShell: text('language_or_shell').notNull(),
+    commandOrCode: text('command_or_code').notNull(),
+    explanation: text('explanation'),
+    tags: text('tags').array().notNull().default([]),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('code_snippets_user_idx').on(t.userId),
+    index('code_snippets_tags_gin').using('gin', t.tags),
+    // Full-text search over title/code/explanation. If drizzle-kit rejects this
+    // expression index, create it in a custom SQL migration instead.
+    index('code_snippets_fts_idx').using(
+      'gin',
+      sql`to_tsvector('english', coalesce(title, '') || ' ' || coalesce(command_or_code, '') || ' ' || coalesce(explanation, ''))`
+    ),
+  ]
+);
 
-export const payouts = pgTable("payouts", {
-  payoutId: serial("payoutId").primaryKey(),
-  walletId: integer("walletId").references(() => wallets.walletId, { onDelete: "cascade" }).notNull(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull(),
-  amount: decimal("amount", { precision: 12, scale: 2 }).notNull(),
-  fee: decimal("fee", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  status: payoutStatusEnum("status").notNull().default("Pending"),
-  destinationAccount: varchar("destinationAccount", { length: 255 }).notNull(),
-  destinationType: varchar("destinationType", { length: 50 }).notNull(),
-  transactionReference: varchar("transactionReference", { length: 255 }),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-  methodId: integer("methodId"),
-  reference: varchar("reference", { length: 100 }).unique(),
-  transferCode: varchar("transferCode", { length: 100 }),
-  failureReason: text("failureReason"),
-}, (table) => {
-  return {
-    orgIdx: index("payout_org_idx").on(table.orgId),
-    walletIdx: index("payout_wallet_idx").on(table.walletId),
-  };
-});
+export const monitorTargets = pgTable(
+  'monitor_targets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    targetType: monitorTargetTypeEnum('target_type').notNull(),
+    endpointOrHost: text('endpoint_or_host').notNull(),
+    httpMethod: text('http_method').notNull().default('GET'),
+    expectedStatusCode: integer('expected_status_code').notNull().default(200),
+    timeoutSeconds: integer('timeout_seconds').notNull().default(10),
+    checkIntervalSeconds: integer('check_interval_seconds').notNull().default(300),
+    // Alert only after N consecutive failures (avoids flapping alerts).
+    failureThreshold: integer('failure_threshold').notNull().default(3),
+    consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+    alertChannel: alertChannelEnum('alert_channel').notNull().default('both'),
+    currentStatus: healthStatusEnum('current_status').notNull().default('unknown'),
+    lastResponseMs: integer('last_response_ms'),
+    sslExpiresAt: timestamp('ssl_expires_at', { withTimezone: true }),
+    lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('monitor_targets_poll_idx').on(t.isActive, t.lastCheckedAt),
+    index('monitor_targets_project_idx').on(t.projectId),
+    check('monitor_targets_interval_min', sql`check_interval_seconds >= 30`),
+    check('monitor_targets_threshold_min', sql`failure_threshold >= 1`),
+  ]
+);
 
-// =======================
-// SAAS: SAVED PAYOUT METHODS
-// =======================
+/**
+ * Append-only check history — powers uptime %, latency graphs and SLA rollups.
+ * Grows fast (288 rows/day per 5-min target): add a retention job (e.g. delete
+ * raw rows > 30 days, keep daily rollups).
+ */
+export const monitorChecks = pgTable(
+  'monitor_checks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    targetId: uuid('target_id')
+      .notNull()
+      .references(() => monitorTargets.id, { onDelete: 'cascade' }),
+    status: healthStatusEnum('status').notNull(),
+    httpStatusCode: integer('http_status_code'),
+    responseMs: integer('response_ms'),
+    errorMessage: text('error_message'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('monitor_checks_target_checked_idx').on(t.targetId, t.checkedAt)]
+);
 
-export const organizerPayoutMethods = pgTable("organizer_payout_methods", {
-  methodId: serial("methodId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull(),
-  accountName: varchar("accountName", { length: 255 }).notNull(),
-  accountNumber: varchar("accountNumber", { length: 100 }).notNull(),
-  accountType: varchar("accountType", { length: 50 }).notNull(),
-  isDefault: boolean("isDefault").default(false).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  bankCode: varchar("bankCode", { length: 20 }),
-  recipientCode: varchar("recipientCode", { length: 100 })
-}, (table) => {
-  return {
-    orgIdx: index("payout_method_org_idx").on(table.orgId),
-  };
-});
+export const monitorIncidents = pgTable(
+  'monitor_incidents',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    targetId: uuid('target_id')
+      .notNull()
+      .references(() => monitorTargets.id, { onDelete: 'cascade' }),
+    status: healthStatusEnum('status').notNull(),
+    summary: text('summary').notNull(),
+    rawLog: text('raw_log'),
+    alertSent: boolean('alert_sent').notNull().default(false),
+    detectedAt: timestamp('detected_at', { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('monitor_incidents_target_detected_idx').on(t.targetId, t.detectedAt),
+    // At most ONE open incident per target.
+    uniqueIndex('monitor_incidents_one_open_idx')
+      .on(t.targetId)
+      .where(sql`resolved_at IS NULL`),
+  ]
+);
 
-// =======================
-// VENUES
-// =======================
+/** Suspicious SSH / host security events reported by the VPS agent (Cat 04). */
+export const securityEvents = pgTable(
+  'security_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetId: uuid('target_id').references(() => monitorTargets.id, { onDelete: 'set null' }),
+    eventType: securityEventTypeEnum('event_type').notNull(),
+    sourceIp: text('source_ip'),
+    username: text('username'),
+    hostname: text('hostname'),
+    attemptCount: integer('attempt_count').notNull().default(1),
+    rawLog: text('raw_log'),
+    alertSent: boolean('alert_sent').notNull().default(false),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('security_events_user_occurred_idx').on(t.userId, t.occurredAt),
+    index('security_events_ip_idx').on(t.sourceIp, t.occurredAt),
+    index('security_events_type_idx').on(t.eventType, t.occurredAt),
+  ]
+);
 
-export const venues = pgTable("venues", {
-  venueId: serial("venueId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }),
-  name: varchar("name", { length: 255 }).notNull(),
-  address: text("address").notNull(),
-  capacity: integer("capacity").notNull(),
-  status: venueStatusEnum("status").default("available").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    orgIdx: index("venue_org_idx").on(table.orgId),
-  };
-});
+/**
+ * Unified notification ledger. Dedupe via `dedupeKey`
+ * (e.g. 'monitor_down:<targetId>:2026-12-03T14') — the unique index makes a
+ * duplicate insert a no-op/conflict instead of relying on service-layer checks.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channel: alertChannelEnum('channel').notNull(),
+    category: notificationCategoryEnum('category').notNull(),
+    entityType: text('entity_type'),
+    entityId: uuid('entity_id'),
+    dedupeKey: text('dedupe_key'),
+    title: text('title').notNull(),
+    body: text('body'),
+    status: notificationStatusEnum('status').notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    errorMessage: text('error_message'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('notifications_dedupe_idx').on(t.userId, t.category, t.entityType, t.entityId, t.createdAt),
+    index('notifications_status_idx').on(t.status, t.createdAt),
+    uniqueIndex('notifications_dedupe_key_idx')
+      .on(t.userId, t.dedupeKey)
+      .where(sql`dedupe_key IS NOT NULL`),
+  ]
+);
 
+export const communicationLogs = pgTable(
+  'communication_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientId: uuid('client_id').references(() => clients.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }), // unpaid-invoice nudges
+    channel: commChannelEnum('channel').notNull().default('whatsapp'),
+    summary: text('summary').notNull(),
+    agreedScopeOrDecision: text('agreed_scope_or_decision'),
+    followUpDate: date('follow_up_date'),
+    followUpCompleted: boolean('follow_up_completed').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('comm_logs_user_followup_idx').on(t.userId, t.followUpDate, t.followUpCompleted),
+    index('comm_logs_client_idx').on(t.clientId),
+    index('comm_logs_project_idx').on(t.projectId),
+  ]
+);
 
+export const gearItems = pgTable(
+  'gear_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    category: gearCategoryEnum('category').notNull(),
+    specsOrModel: text('specs_or_model'),
+    status: gearStatusEnum('status').notNull().default('healthy'), // includes 'wishlist'
+    maintenanceNotes: text('maintenance_notes'),
+    lastBackupVerifiedAt: timestamp('last_backup_verified_at', { withTimezone: true }),
+    nextBackupCheckAt: timestamp('next_backup_check_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('gear_items_backup_due_idx').on(t.userId, t.nextBackupCheckAt)]
+);
 
+// ============================================================================
+// CAT 5, 7, 8, 11, 13, 14, 18, 19 — STUDY, REVIEWS, WINS, VAULT, SYNC, MEDIA
+// ============================================================================
 
-export const events = pgTable("events", {
-  eventId: serial("eventId").primaryKey(),
+export const studyTopics = pgTable(
+  'study_topics',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    colorHex: text('color_hex').default('#C9A24D'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('study_topics_user_idx').on(t.userId)]
+);
 
-  // ⬇️ orgId is required now (an event without an org makes no sense)
-  orgId: integer("orgId")
-    .references(() => organizations.orgId, { onDelete: "cascade" })
-    .notNull(),
+export const studyItems = pgTable(
+  'study_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    topicId: uuid('topic_id').references(() => studyTopics.id, { onDelete: 'set null' }),
+    subjectLabel: text('subject_label').notNull(),
+    formatType: studyFormatEnum('format_type').notNull().default('course'),
+    title: text('title').notNull(),
+    status: studyStatusEnum('status').notNull().default('in_progress'),
+    progressPercent: integer('progress_percent').notNull().default(0),
+    currentModuleOrPage: text('current_module_or_page'),
+    notes: text('notes'),
+    keyTakeaways: text('key_takeaways'),
+    practicalApplication: text('practical_application'),
+    nextStudyAction: text('next_study_action'),
+    updatedAt: updatedAt(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('study_items_user_topic_idx').on(t.userId, t.topicId),
+    index('study_items_user_subject_idx').on(t.userId, t.subjectLabel),
+    check('study_items_progress_range', sql`progress_percent BETWEEN 0 AND 100`),
+  ]
+);
 
-  createdBy: integer("createdBy").references(() => users.digitalId),
+/** Security hardening checklist for personal web apps (Cat 05). */
+export const securityChecklistItems = pgTable(
+  'security_checklist_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+    category: text('category').notNull().default('general'), // e.g. 'headers', 'auth', 'server', 'dependencies'
+    title: text('title').notNull(),
+    description: text('description'),
+    isDone: boolean('is_done').notNull().default(false),
+    lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('sec_checklist_user_project_idx').on(t.userId, t.projectId),
+    index('sec_checklist_user_done_idx').on(t.userId, t.isDone),
+  ]
+);
 
-  title: varchar("title", { length: 255 }).notNull(),
-  slug: varchar("slug", { length: 255 }).notNull(),
-  description: text("description"),
-  coverImageUrl: text("coverImageUrl"),
+export const periodicReviews = pgTable(
+  'periodic_reviews',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    periodType: reviewPeriodEnum('period_type').notNull(),
+    periodStart: date('period_start').notNull(),
+    periodEnd: date('period_end').notNull(),
+    tasksCompleted: integer('tasks_completed').notNull().default(0),
+    tasksDeferred: integer('tasks_deferred').notNull().default(0),
+    totalFocusMinutes: integer('total_focus_minutes').notNull().default(0),
+    incomeTotal: numeric('income_total', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    expenseTotal: numeric('expense_total', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    highlights: text('highlights'),
+    lessonsLearned: text('lessons_learned'),
+    nextPeriodFocus: text('next_period_focus'),
+    // Monthly closeout: the theme for the coming month.
+    primaryTheme: text('primary_theme'),
+    // Free-form rollup: project attention distribution, savings snapshot,
+    // milestones achieved, archived backlog count, etc.
+    metadata: jsonb('metadata').$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('periodic_reviews_user_period_idx').on(t.userId, t.periodType, t.periodStart),
+    check('periodic_reviews_period_order', sql`period_end >= period_start`),
+  ]
+);
 
-  // ⬇️ deleting a venue should NOT delete the event
-  venueId: integer("venueId").references(() => venues.venueId, {
-    onDelete: "set null",
-  }),
+export const milestones = pgTable(
+  'milestones',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    domain: text('domain').notNull().default('career'),
+    description: text('description'),
+    achievedDate: date('achieved_date').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('milestones_user_date_idx').on(t.userId, t.achievedDate)]
+);
 
-  category: eventCategoryEnum("category").default("other").notNull(),
+/**
+ * Encrypted at the application layer (AES-256-GCM). `authTag` is stored
+ * explicitly. Keep the master key OUT of the database and OUT of the same repo/
+ * env file as the DB URL where possible; `keyVersion` supports rotation.
+ */
+export const vaultItems = pgTable(
+  'vault_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    itemType: vaultItemTypeEnum('item_type').notNull(),
+    encryptedPayload: text('encrypted_payload').notNull(),
+    encryptionIv: text('encryption_iv').notNull(),
+    authTag: text('auth_tag').notNull(),
+    keyVersion: integer('key_version').notNull().default(1),
+    algorithm: text('algorithm').notNull().default('aes-256-gcm'),
+    storageUrlOrRef: text('storage_url_or_ref'),
+    expiresAt: date('expires_at'),
+    requiresSecondaryLock: boolean('requires_secondary_lock').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('vault_items_user_type_idx').on(t.userId, t.itemType),
+    index('vault_items_expiry_idx').on(t.expiresAt),
+  ]
+);
 
-  // ⬇️ start/end + timezone
-  startTime: timestamp("startTime", { withTimezone: true }).notNull(),
-  endTime: timestamp("endTime", { withTimezone: true }).notNull(),
-  timezone: varchar("timezone", { length: 64 }).default("UTC").notNull(),
+/**
+ * Server-side receipt ledger for offline mutations.
+ * `receivedAt` = when the server accepted the mutation.
+ * `appliedAt`  = when the server's state reflects it (NULL = still pending).
+ */
+export const offlineSyncQueue = pgTable(
+  'offline_sync_queue',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientMutationId: text('client_mutation_id').notNull().unique(),
+    deviceId: text('device_id').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: uuid('entity_id'),
+    operation: offlineOperationEnum('operation').notNull(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    applyError: text('apply_error'),
+  },
+  (t) => [
+    index('offline_sync_user_device_idx').on(t.userId, t.deviceId),
+    index('offline_sync_pending_idx').on(t.userId, t.appliedAt),
+    index('offline_sync_entity_idx').on(t.entityType, t.entityId),
+  ]
+);
 
-  // ⬇️ currency + nullable price (null = free)
-  currency: varchar("currency", { length: 3 }).default("USD").notNull(),
-  ticketPrice: decimal("ticketPrice", { precision: 10, scale: 2 }),
-  ticketsTotal: integer("ticketsTotal").notNull(),
-  ticketsSold: integer("ticketsSold").default(0).notNull(),
-  maxTicketsPerOrder: integer("maxTicketsPerOrder").default(10),
-  salesStartAt: timestamp("salesStartAt", { withTimezone: true }),
-  salesEndAt: timestamp("salesEndAt", { withTimezone: true }),
+export const playbookRules = pgTable(
+  'playbook_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    category: ruleCategoryEnum('category').notNull(),
+    title: text('title').notNull(),
+    ruleBody: text('rule_body').notNull(),
+    isPinned: boolean('is_pinned').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('playbook_rules_user_category_idx').on(t.userId, t.category)]
+);
 
-  // ⬇️ default is draft, not upcoming
-  status: eventStatusEnum("status").default("draft").notNull(),
-  publishedAt: timestamp("publishedAt", { withTimezone: true }),
-  cancelledAt: timestamp("cancelledAt", { withTimezone: true }),
-  cancellationReason: text("cancellationReason"),
+export const mediaAssets = pgTable(
+  'media_assets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    milestoneId: uuid('milestone_id').references(() => milestones.id, { onDelete: 'set null' }),
+    projectBoardItemId: uuid('project_board_item_id').references(() => projectBoardItems.id, { onDelete: 'set null' }),
+    moneyTransactionId: uuid('money_transaction_id').references(() => moneyTransactions.id, { onDelete: 'set null' }), // receipts
+    albumType: mediaAlbumTypeEnum('album_type').notNull().default('personal'),
+    title: text('title'),
+    caption: text('caption'),
+    cloudinaryPublicId: text('cloudinary_public_id').notNull().unique(),
+    // Optional cache only. Signed URLs are generated at read time from
+    // cloudinaryPublicId. NEVER use this for access control.
+    secureUrl: text('secure_url'),
+    mimeType: text('mime_type').notNull().default('image/jpeg'),
+    fileSizeBytes: integer('file_size_bytes'),
+    tags: text('tags').array().notNull().default([]),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: deletedAt(),
+  },
+  (t) => [
+    index('media_assets_user_album_idx').on(t.userId, t.albumType),
+    index('media_assets_project_idx').on(t.projectId),
+    index('media_assets_board_item_idx').on(t.projectBoardItemId),
+    index('media_assets_milestone_idx').on(t.milestoneId),
+    index('media_assets_money_tx_idx').on(t.moneyTransactionId),
+    index('media_assets_sync_idx').on(t.userId, t.updatedAt),
+    index('media_assets_tags_gin').using('gin', t.tags),
+  ]
+);
 
-  // ⬇️ policies
-  cancellationPolicy: text("cancellationPolicy"),
-  refundPolicy: text("refundPolicy"),
-  transferPolicy: text("transferPolicy"),
-  ageRestriction: integer("ageRestriction"),
-  requiresId: boolean("requiresId").default(false).notNull(),
+// ============================================================================
+// RELATIONS
+// ============================================================================
 
-  // ⬇️ contact info
-  contactEmail: varchar("contactEmail", { length: 255 }),
-  contactPhone: varchar("contactPhone", { length: 32 }),
-  externalUrl: text("externalUrl"),
-
-  createdAt: timestamp("createdAt", { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-  // ⬇️ actually updates on UPDATE
-  updatedAt: timestamp("updatedAt", { withTimezone: true })
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
-
-  // ⬇️ soft delete
-  deletedAt: timestamp("deletedAt", { withTimezone: true }),
-}, (table) => ({
-  // indexes
-  slugIdx: uniqueIndex("event_slug_idx").on(table.slug),
-  startTimeIdx: index("event_start_time_idx").on(table.startTime),
-  orgIdx: index("event_org_idx").on(table.orgId),
-  venueIdx: index("event_venue_idx").on(table.venueId),
-  categoryIdx: index("event_category_idx").on(table.category),
-  statusIdx: index("event_status_idx").on(table.status),
-
-  // composite indexes (real queries filter on these)
-  orgStatusIdx: index("event_org_status_idx").on(table.orgId, table.status),
-  statusStartIdx: index("event_status_start_idx").on(
-    table.status,
-    table.startTime,
-  ),
-
-  // partial index for the hot "upcoming events" query
-  upcomingIdx: index("event_upcoming_idx")
-    .on(table.startTime)
-    .where(sql`${table.status} = 'upcoming'`),
-
-  // soft-delete filter
-  deletedIdx: index("event_deleted_idx").on(table.deletedAt),
-
-  // ⬇️ CHECK constraints — stop bad data at the DB level
-  timeRangeCheck: check(
-    "events_time_range_check",
-    sql`${table.endTime} > ${table.startTime}`,
-  ),
-  ticketPriceCheck: check(
-    "events_ticket_price_check",
-    sql`${table.ticketPrice} IS NULL OR ${table.ticketPrice} >= 0`,
-  ),
-  ticketsTotalCheck: check(
-    "events_tickets_total_check",
-    sql`${table.ticketsTotal} > 0`,
-  ),
-  ticketsSoldCheck: check(
-    "events_tickets_sold_check",
-    sql`${table.ticketsSold} >= 0 AND ${table.ticketsSold} <= ${table.ticketsTotal}`,
-  ),
-  ageRestrictionCheck: check(
-    "events_age_restriction_check",
-    sql`${table.ageRestriction} IS NULL OR ${table.ageRestriction} >= 0`,
-  ),
+export const usersRelations = relations(users, ({ one, many }) => ({
+  settings: one(userSettings, { fields: [users.id], references: [userSettings.userId] }),
+  authIdentities: many(userAuthIdentities),
+  sessions: many(userSessions),
+  refreshTokens: many(refreshTokens),
+  authTokens: many(authTokens),
+  loginChallenges: many(loginChallenges),
+  devicePushTokens: many(devicePushTokens),
+  dailyTasks: many(dailyTasks),
+  energyCheckIns: many(energyCheckIns),
+  focusSessions: many(focusSessions),
+  brainDumps: many(brainDumps),
+  fieldNotes: many(fieldNotes),
+  healthLogs: many(healthLogs),
+  contextBookmarks: many(contextBookmarks),
+  clients: many(clients),
+  invoices: many(invoices),
+  mpesaStkRequests: many(mpesaStkRequests),
+  savingsBuckets: many(savingsBuckets),
+  moneyTransactions: many(moneyTransactions),
+  subscriptions: many(subscriptions),
+  projects: many(projects),
+  ventureNotes: many(ventureNotes),
+  codeSnippets: many(codeSnippets),
+  monitorTargets: many(monitorTargets),
+  securityEvents: many(securityEvents),
+  notifications: many(notifications),
+  communicationLogs: many(communicationLogs),
+  gearItems: many(gearItems),
+  studyTopics: many(studyTopics),
+  studyItems: many(studyItems),
+  securityChecklistItems: many(securityChecklistItems),
+  periodicReviews: many(periodicReviews),
+  milestones: many(milestones),
+  vaultItems: many(vaultItems),
+  offlineSyncQueue: many(offlineSyncQueue),
+  playbookRules: many(playbookRules),
+  mediaAssets: many(mediaAssets),
 }));
 
-// =======================
-// TICKET TYPES
-// =======================
-
-export const ticketTypes = pgTable("ticketTypes", {
-  ticketTypeId: serial("ticketTypeId").primaryKey(),
-  eventId: integer("eventId").references(() => events.eventId, { onDelete: "cascade" }).notNull(),
-  name: varchar("name", { length: 100 }).notNull(),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  quantity: integer("quantity").notNull(),
-  sold: integer("sold").default(0),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    eventIdx: index("ticket_type_event_idx").on(table.eventId),
-  };
-});
-
-// =======================
-// SUPPORT TICKETS
-// =======================
-
-export const ticketStatusEnum = pgEnum("ticket_status", [
-  "Open",
-  "In Progress",
-  "Waiting on Customer",
-  "Resolved",
-  "Closed",
-]);
-
-export const priorityEnum = pgEnum("priority", [
-  "Low",
-  "Medium",
-  "High",
-  "Urgent",
-]);
-
-export const ticketScopeEnum = pgEnum("ticket_scope", [
-  "Organization",
-  "Platform",
-]);
-
-export const supportTickets = pgTable(
-  "supportTickets",
-  {
-    ticketId: serial("ticketId").primaryKey(),
-
-    digitalId: integer("digitalId")
-      .references(() => users.digitalId, { onDelete: "cascade" })
-      .notNull(),
-
-    orgId: integer("orgId").references(() => organizations.orgId, {
-      onDelete: "cascade",
-    }),
-
-    scope: ticketScopeEnum("scope").default("Organization").notNull(),
-
-    assignedTo: integer("assignedTo").references(() => users.digitalId, {
-      onDelete: "set null",
-    }),
-
-    escalatedAt: timestamp("escalatedAt"),
-    escalatedBy: integer("escalatedBy").references(() => users.digitalId, {
-      onDelete: "set null",
-    }),
-
-    subject: varchar("subject", { length: 255 }).notNull(),
-    description: text("description").notNull(),
-    status: ticketStatusEnum("status").default("Open").notNull(),
-    priority: priorityEnum("priority").default("Medium").notNull(),
-
-    createdAt: timestamp("createdAt").defaultNow().notNull(),
-    updatedAt: timestamp("updatedAt")
-      .defaultNow()
-      .$onUpdate(() => new Date())
-      .notNull(),
-    resolvedAt: timestamp("resolvedAt"),
-  },
-  (table) => ({
-    userIdx: index("support_ticket_user_idx").on(table.digitalId),
-    orgIdx: index("support_ticket_org_idx").on(table.orgId),
-    statusIdx: index("support_ticket_status_idx").on(table.status),
-    assignedIdx: index("support_ticket_assigned_idx").on(table.assignedTo),
-    scopeStatusIdx: index("support_ticket_scope_status_idx").on(
-      table.scope,
-      table.status
-    ),
-    scopeOrgCheck: check(
-      "support_ticket_scope_org_check",
-      sql`${table.scope} = 'Platform' OR ${table.orgId} IS NOT NULL`
-    ),
-  })
-);
-
-// =======================
-// RESPONSES
-// =======================
-
-export const responses = pgTable(
-  "responses",
-  {
-    responseId: serial("responseId").primaryKey(),
-    ticketId: integer("ticketId")
-      .references(() => supportTickets.ticketId, { onDelete: "cascade" })
-      .notNull(),
-    digitalId: integer("digitalId")
-      .references(() => users.digitalId, { onDelete: "cascade" })
-      .notNull(),
-    message: text("message").notNull(),
-    isStaff: boolean("isStaff").default(false).notNull(),
-    isInternal: boolean("isInternal").default(false).notNull(),
-    createdAt: timestamp("createdAt").defaultNow().notNull(),
-  },
-  (table) => ({
-    ticketCreatedIdx: index("response_ticket_created_idx").on(
-      table.ticketId,
-      table.createdAt
-    ),
-  })
-);
-
-// =======================
-// SUPPORT TICKETS MEDIA
-// =======================
-
-export const supportTicketsMedia = pgTable(
-  "supportTicketsMedia",
-  {
-    mediaId: serial("mediaId").primaryKey(),
-    ticketId: integer("ticketId")
-      .references(() => supportTickets.ticketId, { onDelete: "cascade" })
-      .notNull(),
-    responseId: integer("responseId").references(() => responses.responseId, {
-      onDelete: "cascade",
-    }),
-    uploadedBy: integer("uploadedBy")
-      .references(() => users.digitalId, { onDelete: "cascade" })
-      .notNull(),
-    fileName: varchar("fileName", { length: 255 }).notNull(),
-    fileUrl: text("fileUrl").notNull(),
-    mimeType: varchar("mimeType", { length: 127 }).notNull(),
-    fileSize: integer("fileSize").notNull(),
-    createdAt: timestamp("createdAt").defaultNow().notNull(),
-  },
-  (table) => ({
-    ticketIdx: index("ticket_media_ticket_idx").on(table.ticketId),
-    responseIdx: index("ticket_media_response_idx").on(table.responseId),
-    sizeCheck: check("ticket_media_size_check", sql`${table.fileSize} > 0`),
-  })
-);
-
-// =======================
-// SAAS: PROMO CODES & DISCOUNTS
-// =======================
-
-export const promoCodes = pgTable("promo_codes", {
-  promoId: serial("promoId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull(),
-  eventId: integer("eventId").references(() => events.eventId, { onDelete: "cascade" }),
-  code: varchar("code", { length: 50 }).notNull().unique(),
-  discountType: varchar("discountType", { length: 20 }).notNull(),
-  discountValue: decimal("discountValue", { precision: 10, scale: 2 }).notNull(),
-  maxUses: integer("maxUses"),
-  timesUsed: integer("timesUsed").default(0).notNull(),
-  expiresAt: timestamp("expiresAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    codeIdx: index("promo_code_idx").on(table.code),
-    orgIdx: index("promo_org_idx").on(table.orgId),
-    eventIdx: index("promo_event_idx").on(table.eventId),
-  };
-});
-
-// =======================
-// MPESA LOGS
-// =======================
-
-export const mpesaLogs = pgTable("mpesa_logs", {
-  id: serial("id").primaryKey(),
-  checkoutRequestId: text("checkout_request_id"),
-  rawResponse: jsonb("raw_response"),
-  createdAt: timestamp("created_at").defaultNow(),
-}, (table) => {
-  return {
-    checkoutIdx: index("mpesa_checkout_idx").on(table.checkoutRequestId),
-  };
-});
-
-// =======================
-// BOOKINGS
-// =======================
-
-export const bookings = pgTable("bookings", {
-  bookingId: serial("bookingId").primaryKey(),
-
-  digitalId: integer("digitalId")
-    .references(() => users.digitalId, { onDelete: "set null" }),
-
-  guestName: varchar("guestName", { length: 255 }),
-  guestEmail: varchar("guestEmail", { length: 255 }),
-  guestPhone: varchar("guestPhone", { length: 20 }),
-
-  attendees: jsonb("attendees"),
-
-  eventId: integer("eventId")
-    .references(() => events.eventId, { onDelete: "cascade" }),
-
-  ticketTypeId: integer("ticketTypeId")
-    .references(() => ticketTypes.ticketTypeId),
-
-  ticketTypeName: varchar("ticketTypeName", { length: 100 }),
-
-  quantity: integer("quantity").notNull(),
-
-  isBundle: boolean("isBundle")
-    .default(false)
-    .notNull(),
-
-  totalAmount: decimal("totalAmount", {
-    precision: 10,
-    scale: 2,
-  }).notNull(),
-
-  bookingStatus: bookingStatusEnum("bookingStatus")
-    .default("Pending")
-    .notNull(),
-
-  checkoutRequestId: text("checkout_request_id").unique(),
-
-  idempotencyKey: varchar("idempotencyKey", {
-    length: 255,
-  }).unique(),
-
-  createdAt: timestamp("createdAt")
-    .defaultNow()
-    .notNull(),
-
-  updatedAt: timestamp("updatedAt")
-    .defaultNow()
-    .notNull(),
-
-  serviceFee: decimal("serviceFee", { precision: 10, scale: 2 }).notNull().default("0.00"),
-
-  totalCharged: decimal("totalCharged", { precision: 10, scale: 2 }).notNull().default("0.00"),
-}, (table) => {
-  return {
-    userIdx: index("booking_user_idx").on(table.digitalId),
-    eventIdx: index("booking_event_idx").on(table.eventId),
-    checkoutReqIdx: index("booking_checkout_req_idx").on(table.checkoutRequestId),
-    idempotencyIdx: index("booking_idempotency_idx").on(table.idempotencyKey),
-  };
-});
-
-// =======================
-// BOOKING ITEMS
-// One row per ticket type in a booking (multi-ticket-type checkout).
-// =======================
-
-export const bookingItems = pgTable("bookingItems", {
-  bookingItemId: serial("bookingItemId").primaryKey(),
-
-  bookingId: integer("bookingId")
-    .references(() => bookings.bookingId, { onDelete: "cascade" })
-    .notNull(),
-
-  ticketTypeId: integer("ticketTypeId")
-    .references(() => ticketTypes.ticketTypeId)
-    .notNull(),
-
-  ticketTypeName: varchar("ticketTypeName", { length: 100 }).notNull(),
-
-  unitPrice: decimal("unitPrice", { precision: 10, scale: 2 }).notNull(),
-
-  quantity: integer("quantity").notNull(),
-
-  lineTotal: decimal("lineTotal", { precision: 10, scale: 2 }).notNull(),
-
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    bookingIdx: index("booking_items_booking_idx").on(table.bookingId),
-    ticketTypeIdx: index("booking_items_ticket_type_idx").on(table.ticketTypeId),
-  };
-});
-
-// =======================
-// PAYMENTS & COMMISSION RECONCILIATION
-// =======================
-
-export const payments = pgTable("payments", {
-  paymentId: serial("paymentId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }),
-  bookingId: integer("bookingId").references(() => bookings.bookingId, { onDelete: "cascade" }),
-
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "set null" }),
-
-  amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
-  platformFee: decimal("platformFee", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  netAmount: decimal("netAmount", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  serviceFee: decimal("serviceFee", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  serviceFeePercent: decimal("serviceFeePercent", { precision: 5, scale: 2 }),
-  totalCharged: decimal("totalCharged", { precision: 10, scale: 2 }).notNull().default("0.00"),
-
-  paymentStatus: paymentStatusEnum("paymentStatus").default("Pending").notNull(),
-  paymentDate: timestamp("paymentDate").defaultNow().notNull(),
-
-  paymentMethod: varchar("paymentMethod", { length: 100 }),
-
-  transactionId: varchar("transactionId", { length: 255 }).unique(),
-
-  checkoutRequestId: varchar("checkoutRequestId", { length: 255 }),
-  merchantRequestId: varchar("merchantRequestId", { length: 255 }),
-  resultCode: varchar("resultCode", { length: 10 }),
-  resultDesc: varchar("resultDesc", { length: 255 }),
-
-  stripePaymentIntentId: varchar("stripePaymentIntentId", { length: 255 }),
-  stripeClientSecret: varchar("stripeClientSecret", { length: 255 }),
-
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    bookingIdx: index("payment_booking_idx").on(table.bookingId),
-    orgIdx: index("payment_org_idx").on(table.orgId),
-    checkoutReqIdx: index("payment_checkout_req_idx").on(table.checkoutRequestId),
-    stripePaymentIntentIdx: index("payment_stripe_intent_idx").on(table.stripePaymentIntentId),
-  };
-});
-
-export const platformSettings = pgTable("platform_settings", {
-  key: varchar("key", { length: 100 }).primaryKey(),
-  value: varchar("value", { length: 255 }).notNull(),
-  updatedBy: integer("updatedBy"),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-});
-
-// =======================
-// REFUNDS
-// =======================
-
-export const refunds = pgTable("refunds", {
-  refundId: serial("refundId").primaryKey(),
-  paymentId: integer("paymentId").references(() => payments.paymentId, { onDelete: "cascade" }).notNull(),
-  bookingId: integer("bookingId").references(() => bookings.bookingId, { onDelete: "cascade" }).notNull(),
-  amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
-  reason: text("reason"),
-  status: refundStatusEnum("status").notNull().default("Pending"),
-  initiatedBy: integer("initiatedBy").references(() => users.digitalId, { onDelete: "set null" }),
-  transactionReference: varchar("transactionReference", { length: 255 }),
-  processedAt: timestamp("processedAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "set null" }),
-  reasonType: refundReasonTypeEnum("reasonType").default("Other").notNull(),
-  ticketIds: jsonb("ticketIds").$type<number[]>(),
-  ticketAmount: decimal("ticketAmount", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  serviceFeeAmount: decimal("serviceFeeAmount", { precision: 10, scale: 2 }).notNull().default("0.00"),
-  failureReason: text("failureReason"),
-  approvedBy: integer("approvedBy").references(() => users.digitalId, { onDelete: "set null" }),
-  approvedAt: timestamp("approvedAt"),
-  idempotencyKey: varchar("idempotencyKey", { length: 255 }).unique(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-  organizerDebit: decimal("organizerDebit", { precision: 10, scale: 2 }).notNull().default("0.00"),
-}, (table) => {
-  return {
-    paymentIdx: index("refund_payment_idx").on(table.paymentId),
-    bookingIdx: index("refund_booking_idx").on(table.bookingId),
-    orgIdx: index("refund_org_idx").on(table.orgId),
-    statusIdx: index("refund_status_idx").on(table.status),
-  };
-});
-
-// =======================
-// MEDIA (Event-Centric)
-// =======================
-
-export const media = pgTable("media", {
-  mediaId: serial("mediaId").primaryKey(),
-  eventId: integer("eventId")
-    .references(() => events.eventId, { onDelete: "cascade" })
-    .notNull(),
-  url: varchar("url", { length: 500 }).notNull(),
-  type: mediaTypeEnum("type").notNull(),
-  isPrimary: boolean("isPrimary").default(false).notNull(),
-  altText: varchar("altText", { length: 255 }),
-  uploadedAt: timestamp("uploadedAt").defaultNow().notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    eventIdx: index("media_event_idx").on(table.eventId),
-  };
-});
-
-// =======================
-// TICKETS
-// =======================
-
-export const tickets = pgTable("tickets", {
-  ticketId: serial("ticketId").primaryKey(),
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "set null" }),
-  purchaserDigitalId: integer("purchaserDigitalId").references(() => users.digitalId, { onDelete: "set null" }),
-  bookingId: integer("bookingId").references(() => bookings.bookingId, { onDelete: "cascade" }).notNull(),
-
-  // 🆕 the cart line this ticket was created from (multi-ticket bookings)
-  bookingItemId: integer("bookingItemId").references(() => bookingItems.bookingItemId, {
-    onDelete: "set null",
-  }),
-
-  // 🆕 ticket type captured on the ticket itself, so the type survives
-  // renames / deletions and is available without a join
-  ticketTypeId: integer("ticketTypeId").references(() => ticketTypes.ticketTypeId, {
-    onDelete: "set null",
-  }),
-  ticketTypeName: varchar("ticketTypeName", { length: 100 }),
-
-  eventId: integer("eventId").references(() => events.eventId, { onDelete: "cascade" }).notNull(),
-  ticketToken: varchar("ticketToken", { length: 255 }).notNull().unique(),
-  ticketNumber: varchar("ticketNumber", { length: 50 }),
-
-  groupBundleId: varchar("groupBundleId", { length: 100 }),
-
-  isAssigned: boolean("isAssigned").default(false).notNull(),
-  attendeeName: varchar("attendeeName", { length: 255 }),
-  attendeeEmail: varchar("attendeeEmail", { length: 255 }),
-  attendeePhone: varchar("attendeePhone", { length: 20 }),
-
-  transferStatus: transferStatusEnum("transferStatus").default("unassigned").notNull(),
-  claimToken: varchar("claimToken", { length: 255 }).unique(),
-  claimTokenExpiresAt: timestamp("claimTokenExpiresAt"),
-  claimedAt: timestamp("claimedAt"),
-
-  isScanned: boolean("isScanned").default(false).notNull(),
-  scannedAt: timestamp("scannedAt"),
-  lifecycleStatus: ticketLifecycleStatusEnum("lifecycleStatus").default("Valid").notNull(),
-  refundedAt: timestamp("refundedAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    tokenIdx: uniqueIndex("token_idx").on(table.ticketToken),
-    claimTokenIdx: uniqueIndex("ticket_claim_token_idx").on(table.claimToken),
-    bundleIdx: index("ticket_group_bundle_idx").on(table.groupBundleId),
-    bookingIdx: index("ticket_booking_idx").on(table.bookingId),
-    eventIdx: index("ticket_event_idx").on(table.eventId),
-    attendeeEmailIdx: index("ticket_attendee_email_idx").on(table.attendeeEmail),
-    holderIdx: index("ticket_holder_idx").on(table.digitalId),
-    // 🆕 new indexes for the new columns
-    bookingItemIdx: index("ticket_booking_item_idx").on(table.bookingItemId),
-    ticketTypeIdx: index("ticket_type_idx").on(table.ticketTypeId),
-  };
-});
-
-// =======================
-// SAAS: GATE SCANNER LOGS
-// =======================
-
-export const scannerLogs = pgTable("scanner_logs", {
-  logId: serial("logId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }).notNull(),
-  ticketId: integer("ticketId").references(() => tickets.ticketId, { onDelete: "cascade" }).notNull(),
-  scannedBy: integer("scannedBy").references(() => users.digitalId, { onDelete: "set null" }),
-  eventId: integer("eventId").references(() => events.eventId, { onDelete: "cascade" }).notNull(),
-  gateName: varchar("gateName", { length: 100 }).notNull().default("Main Gate"),
-  scanStatus: varchar("scanStatus", { length: 50 }).notNull(),
-  deviceInfo: varchar("deviceInfo", { length: 255 }),
-  clientScanId: varchar("clientScanId", { length: 64 }).unique(),
-  scannedAt: timestamp("scannedAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    eventScanIdx: index("scanner_logs_event_idx").on(table.eventId, table.scannedAt),
-    ticketIdx: index("scanner_logs_ticket_idx").on(table.ticketId),
-    orgIdx: index("scanner_logs_org_idx").on(table.orgId),
-  };
-});
-
-// =======================
-// NOTIFICATIONS AUDIT LOG
-// =======================
-
-export const notifications = pgTable("notifications", {
-  notificationId: serial("notificationId").primaryKey(),
-  ticketId: integer("ticketId").references(() => tickets.ticketId, { onDelete: "cascade" }),
-  digitalId: integer("digitalId").references(() => users.digitalId, { onDelete: "set null" }),
-  recipientEmail: varchar("recipientEmail", { length: 255 }),
-  recipientPhone: varchar("recipientPhone", { length: 20 }),
-  type: notificationTypeEnum("type").notNull(),
-  channel: notificationChannelEnum("channel").notNull(),
-  message: text("message").notNull(),
-  isSent: boolean("isSent").default(false).notNull(),
-  sentAt: timestamp("sentAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    ticketIdx: index("notification_ticket_idx").on(table.ticketId),
-    userIdx: index("notification_user_idx").on(table.digitalId),
-  };
-});
-
-// =======================
-// SAAS: AUDIT LOGS
-// =======================
-
-export const auditLogs = pgTable("audit_logs", {
-  auditId: serial("auditId").primaryKey(),
-  orgId: integer("orgId").references(() => organizations.orgId, { onDelete: "cascade" }),
-  actorDigitalId: integer("actorDigitalId").references(() => users.digitalId, { onDelete: "set null" }),
-  action: varchar("action", { length: 100 }).notNull(),
-  targetTable: varchar("targetTable", { length: 100 }),
-  targetId: varchar("targetId", { length: 100 }),
-  metadata: jsonb("metadata"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => {
-  return {
-    orgIdx: index("audit_org_idx").on(table.orgId),
-    actorIdx: index("audit_actor_idx").on(table.actorDigitalId),
-  };
-});
-
-// =======================
-// RELATIONS
-// =======================
-
-export const usersRelations = relations(users, ({ many }) => ({
-  bookings: many(bookings),
-  supportTickets: many(supportTickets),
-  tickets: many(tickets),
-  purchasedTickets: many(tickets, { relationName: "purchaser" }),
-  organizationMembers: many(organizationMembers),
-  eventStaffAssignments: many(eventStaff),
-  scannerLogs: many(scannerLogs),
+export const userSettingsRelations = relations(userSettings, ({ one }) => ({
+  user: one(users, { fields: [userSettings.userId], references: [users.id] }),
+}));
+
+export const userAuthIdentitiesRelations = relations(userAuthIdentities, ({ one }) => ({
+  user: one(users, { fields: [userAuthIdentities.userId], references: [users.id] }),
+}));
+
+export const userSessionsRelations = relations(userSessions, ({ one, many }) => ({
+  user: one(users, { fields: [userSessions.userId], references: [users.id] }),
   refreshTokens: many(refreshTokens),
-  refundsInitiated: many(refunds),
-  auditLogs: many(auditLogs),
-  verifications: many(organizerVerifications),
+  notifiedChallenges: many(loginChallenges),
+  pushTokens: many(devicePushTokens),
 }));
 
 export const refreshTokensRelations = relations(refreshTokens, ({ one }) => ({
-  user: one(users, {
-    fields: [refreshTokens.digitalId],
-    references: [users.digitalId],
-  }),
+  user: one(users, { fields: [refreshTokens.userId], references: [users.id] }),
+  session: one(userSessions, { fields: [refreshTokens.sessionId], references: [userSessions.id] }),
 }));
 
-export const organizationsRelations = relations(organizations, ({ many, one }) => ({
-  members: many(organizationMembers),
-  venues: many(venues),
-  events: many(events),
-  payments: many(payments),
-  wallet: one(wallets, {
-    fields: [organizations.orgId],
-    references: [wallets.orgId],
-  }),
-  payouts: many(payouts),
-  payoutMethods: many(organizerPayoutMethods),
-  promoCodes: many(promoCodes),
-  scannerLogs: many(scannerLogs),
-  auditLogs: many(auditLogs),
-  verifications: many(organizerVerifications),
-  supportTickets: many(supportTickets),
+export const authTokensRelations = relations(authTokens, ({ one }) => ({
+  user: one(users, { fields: [authTokens.userId], references: [users.id] }),
 }));
 
-export const organizerVerificationsRelations = relations(organizerVerifications, ({ one }) => ({
-  user: one(users, {
-    fields: [organizerVerifications.userId],
-    references: [users.digitalId],
-  }),
-  organization: one(organizations, {
-    fields: [organizerVerifications.orgId],
-    references: [organizations.orgId],
-  }),
+export const loginChallengesRelations = relations(loginChallenges, ({ one }) => ({
+  user: one(users, { fields: [loginChallenges.userId], references: [users.id] }),
+  notifiedSession: one(userSessions, { fields: [loginChallenges.notifiedSessionId], references: [userSessions.id] }),
 }));
 
-export const organizationMembersRelations = relations(organizationMembers, ({ one }) => ({
-  organization: one(organizations, {
-    fields: [organizationMembers.orgId],
-    references: [organizations.orgId],
-  }),
-  user: one(users, {
-    fields: [organizationMembers.digitalId],
-    references: [users.digitalId],
-  }),
+export const devicePushTokensRelations = relations(devicePushTokens, ({ one }) => ({
+  user: one(users, { fields: [devicePushTokens.userId], references: [users.id] }),
+  session: one(userSessions, { fields: [devicePushTokens.sessionId], references: [userSessions.id] }),
 }));
 
-export const eventStaffRelations = relations(eventStaff, ({ one }) => ({
-  event: one(events, {
-    fields: [eventStaff.eventId],
-    references: [events.eventId],
+export const dailyTasksRelations = relations(dailyTasks, ({ one, many }) => ({
+  user: one(users, { fields: [dailyTasks.userId], references: [users.id] }),
+  project: one(projects, { fields: [dailyTasks.projectId], references: [projects.id] }),
+  rolledOverFrom: one(dailyTasks, {
+    fields: [dailyTasks.rolledOverFromId],
+    references: [dailyTasks.id],
+    relationName: 'task_rollover_chain',
   }),
-  user: one(users, {
-    fields: [eventStaff.digitalId],
-    references: [users.digitalId],
-  }),
+  rolledOverTo: many(dailyTasks, { relationName: 'task_rollover_chain' }),
+  focusSessions: many(focusSessions),
 }));
 
-export const walletsRelations = relations(wallets, ({ one, many }) => ({
-  organization: one(organizations, {
-    fields: [wallets.orgId],
-    references: [organizations.orgId],
-  }),
-  payouts: many(payouts),
+export const focusSessionsRelations = relations(focusSessions, ({ one }) => ({
+  user: one(users, { fields: [focusSessions.userId], references: [users.id] }),
+  task: one(dailyTasks, { fields: [focusSessions.taskId], references: [dailyTasks.id] }),
 }));
 
-export const payoutsRelations = relations(payouts, ({ one }) => ({
-  wallet: one(wallets, {
-    fields: [payouts.walletId],
-    references: [wallets.walletId],
-  }),
-  organization: one(organizations, {
-    fields: [payouts.orgId],
-    references: [organizations.orgId],
-  }),
+export const energyCheckInsRelations = relations(energyCheckIns, ({ one }) => ({
+  user: one(users, { fields: [energyCheckIns.userId], references: [users.id] }),
 }));
 
-export const organizerPayoutMethodsRelations = relations(organizerPayoutMethods, ({ one }) => ({
-  organization: one(organizations, {
-    fields: [organizerPayoutMethods.orgId],
-    references: [organizations.orgId],
-  }),
+export const brainDumpsRelations = relations(brainDumps, ({ one }) => ({
+  user: one(users, { fields: [brainDumps.userId], references: [users.id] }),
 }));
 
-export const venuesRelations = relations(venues, ({ one, many }) => ({
-  organization: one(organizations, {
-    fields: [venues.orgId],
-    references: [organizations.orgId],
-  }),
-  events: many(events),
-  media: many(media),
+export const fieldNotesRelations = relations(fieldNotes, ({ one }) => ({
+  user: one(users, { fields: [fieldNotes.userId], references: [users.id] }),
+  project: one(projects, { fields: [fieldNotes.projectId], references: [projects.id] }),
 }));
 
-export const eventsRelations = relations(events, ({ one, many }) => ({
-  organization: one(organizations, {
-    fields: [events.orgId],
-    references: [organizations.orgId],
-  }),
-  venue: one(venues, {
-    fields: [events.venueId],
-    references: [venues.venueId],
-  }),
-  bookings: many(bookings),
-  ticketTypes: many(ticketTypes),
-  media: many(media),
-  tickets: many(tickets),
-  promoCodes: many(promoCodes),
-  scannerLogs: many(scannerLogs),
-  staff: many(eventStaff),
+export const healthLogsRelations = relations(healthLogs, ({ one }) => ({
+  user: one(users, { fields: [healthLogs.userId], references: [users.id] }),
 }));
 
-export const ticketTypesRelations = relations(ticketTypes, ({ one, many }) => ({
-  event: one(events, {
-    fields: [ticketTypes.eventId],
-    references: [events.eventId],
-  }),
-  bookingItems: many(bookingItems), // NEW — reverse side of bookingItems.ticketType
+export const contextBookmarksRelations = relations(contextBookmarks, ({ one }) => ({
+  user: one(users, { fields: [contextBookmarks.userId], references: [users.id] }),
+  project: one(projects, { fields: [contextBookmarks.projectId], references: [projects.id] }),
 }));
 
-export const promoCodesRelations = relations(promoCodes, ({ one }) => ({
-  organization: one(organizations, {
-    fields: [promoCodes.orgId],
-    references: [organizations.orgId],
-  }),
-  event: one(events, {
-    fields: [promoCodes.eventId],
-    references: [events.eventId],
-  }),
+export const clientsRelations = relations(clients, ({ one, many }) => ({
+  user: one(users, { fields: [clients.userId], references: [users.id] }),
+  invoices: many(invoices),
+  projects: many(projects),
+  communicationLogs: many(communicationLogs),
 }));
 
-export const bookingsRelations = relations(bookings, ({ one, many }) => ({
-  user: one(users, {
-    fields: [bookings.digitalId],
-    references: [users.digitalId],
-  }),
-  event: one(events, {
-    fields: [bookings.eventId],
-    references: [events.eventId],
-  }),
-  ticketType: one(ticketTypes, {
-    fields: [bookings.ticketTypeId],
-    references: [ticketTypes.ticketTypeId],
-  }),
-  payments: many(payments),
-  tickets: many(tickets),
-  refunds: many(refunds),
-  items: many(bookingItems), // NEW — multi-ticket-type lines
+export const invoicesRelations = relations(invoices, ({ one, many }) => ({
+  user: one(users, { fields: [invoices.userId], references: [users.id] }),
+  client: one(clients, { fields: [invoices.clientId], references: [clients.id] }),
+  transactions: many(moneyTransactions),
+  paymentEvents: many(paymentEvents),
+  stkRequests: many(mpesaStkRequests),
+  communicationLogs: many(communicationLogs),
 }));
 
-// NEW — relations for bookingItems
-export const bookingItemsRelations = relations(bookingItems, ({ one }) => ({
-  booking: one(bookings, {
-    fields: [bookingItems.bookingId],
-    references: [bookings.bookingId],
-  }),
-  ticketType: one(ticketTypes, {
-    fields: [bookingItems.ticketTypeId],
-    references: [ticketTypes.ticketTypeId],
-  }),
+export const mpesaStkRequestsRelations = relations(mpesaStkRequests, ({ one }) => ({
+  user: one(users, { fields: [mpesaStkRequests.userId], references: [users.id] }),
+  invoice: one(invoices, { fields: [mpesaStkRequests.invoiceId], references: [invoices.id] }),
 }));
 
-export const paymentsRelations = relations(payments, ({ one, many }) => ({
-  organization: one(organizations, {
-    fields: [payments.orgId],
-    references: [organizations.orgId],
-  }),
-  booking: one(bookings, {
-    fields: [payments.bookingId],
-    references: [bookings.bookingId],
-  }),
-  user: one(users, {
-    fields: [payments.digitalId],
-    references: [users.digitalId],
-  }),
-  refunds: many(refunds),
+export const paymentEventsRelations = relations(paymentEvents, ({ one }) => ({
+  invoice: one(invoices, { fields: [paymentEvents.invoiceId], references: [invoices.id] }),
 }));
 
-export const refundsRelations = relations(refunds, ({ one }) => ({
-  payment: one(payments, {
-    fields: [refunds.paymentId],
-    references: [payments.paymentId],
-  }),
-  booking: one(bookings, {
-    fields: [refunds.bookingId],
-    references: [bookings.bookingId],
-  }),
-  initiator: one(users, {
-    fields: [refunds.initiatedBy],
-    references: [users.digitalId],
-  }),
-  organization: one(organizations, {
-    fields: [refunds.orgId],
-    references: [organizations.orgId],
-  }),
+export const savingsBucketsRelations = relations(savingsBuckets, ({ one, many }) => ({
+  user: one(users, { fields: [savingsBuckets.userId], references: [users.id] }),
+  transactions: many(moneyTransactions),
 }));
 
-export const mediaRelations = relations(media, ({ one }) => ({
-  event: one(events, {
-    fields: [media.eventId],
-    references: [events.eventId],
-  }),
+export const moneyTransactionsRelations = relations(moneyTransactions, ({ one, many }) => ({
+  user: one(users, { fields: [moneyTransactions.userId], references: [users.id] }),
+  invoice: one(invoices, { fields: [moneyTransactions.invoiceId], references: [invoices.id] }),
+  savingsBucket: one(savingsBuckets, { fields: [moneyTransactions.savingsBucketId], references: [savingsBuckets.id] }),
+  receipts: many(mediaAssets),
 }));
 
-export const supportTicketsRelations = relations(
-  supportTickets,
-  ({ one, many }) => ({
-    user: one(users, {
-      fields: [supportTickets.digitalId],
-      references: [users.digitalId],
-      relationName: "ticketOwner",
-    }),
-    assignee: one(users, {
-      fields: [supportTickets.assignedTo],
-      references: [users.digitalId],
-      relationName: "ticketAssignee",
-    }),
-    escalator: one(users, {
-      fields: [supportTickets.escalatedBy],
-      references: [users.digitalId],
-      relationName: "ticketEscalator",
-    }),
-    organization: one(organizations, {
-      fields: [supportTickets.orgId],
-      references: [organizations.orgId],
-    }),
-    responses: many(responses),
-    media: many(supportTicketsMedia),
-  })
-);
-
-export const responsesRelations = relations(responses, ({ one, many }) => ({
-  ticket: one(supportTickets, {
-    fields: [responses.ticketId],
-    references: [supportTickets.ticketId],
-  }),
-  user: one(users, {
-    fields: [responses.digitalId],
-    references: [users.digitalId],
-  }),
-  media: many(supportTicketsMedia),
+export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
+  user: one(users, { fields: [subscriptions.userId], references: [users.id] }),
 }));
 
-export const supportTicketsMediaRelations = relations(
-  supportTicketsMedia,
-  ({ one }) => ({
-    ticket: one(supportTickets, {
-      fields: [supportTicketsMedia.ticketId],
-      references: [supportTickets.ticketId],
-    }),
-    response: one(responses, {
-      fields: [supportTicketsMedia.responseId],
-      references: [responses.responseId],
-    }),
-    uploader: one(users, {
-      fields: [supportTicketsMedia.uploadedBy],
-      references: [users.digitalId],
-    }),
-  })
-);
-
-export const ticketsRelations = relations(tickets, ({ one, many }) => ({
-  booking: one(bookings, {
-    fields: [tickets.bookingId],
-    references: [bookings.bookingId],
-  }),
-  event: one(events, {
-    fields: [tickets.eventId],
-    references: [events.eventId],
-  }),
-  holder: one(users, {
-    fields: [tickets.digitalId],
-    references: [users.digitalId],
-  }),
-  purchaser: one(users, {
-    fields: [tickets.purchaserDigitalId],
-    references: [users.digitalId],
-    relationName: "purchaser",
-  }),
-
-  // 🆕 new relations
-  bookingItem: one(bookingItems, {
-    fields: [tickets.bookingItemId],
-    references: [bookingItems.bookingItemId],
-  }),
-  ticketType: one(ticketTypes, {
-    fields: [tickets.ticketTypeId],
-    references: [ticketTypes.ticketTypeId],
-  }),
-
-  scannerLogs: many(scannerLogs),
-  notifications: many(notifications),
+export const projectsRelations = relations(projects, ({ one, many }) => ({
+  user: one(users, { fields: [projects.userId], references: [users.id] }),
+  client: one(clients, { fields: [projects.clientId], references: [clients.id] }),
+  boardItems: many(projectBoardItems),
+  ventureNotes: many(ventureNotes),
+  monitorTargets: many(monitorTargets),
+  communicationLogs: many(communicationLogs),
+  dailyTasks: many(dailyTasks),
+  fieldNotes: many(fieldNotes),
+  contextBookmarks: many(contextBookmarks),
+  securityChecklistItems: many(securityChecklistItems),
+  mediaAssets: many(mediaAssets),
 }));
 
-export const scannerLogsRelations = relations(scannerLogs, ({ one }) => ({
-  organization: one(organizations, {
-    fields: [scannerLogs.orgId],
-    references: [organizations.orgId],
-  }),
-  ticket: one(tickets, {
-    fields: [scannerLogs.ticketId],
-    references: [tickets.ticketId],
-  }),
-  attendant: one(users, {
-    fields: [scannerLogs.scannedBy],
-    references: [users.digitalId],
-  }),
-  event: one(events, {
-    fields: [scannerLogs.eventId],
-    references: [events.eventId],
-  }),
+export const projectBoardItemsRelations = relations(projectBoardItems, ({ one, many }) => ({
+  project: one(projects, { fields: [projectBoardItems.projectId], references: [projects.id] }),
+  mediaAssets: many(mediaAssets),
+}));
+
+export const ventureNotesRelations = relations(ventureNotes, ({ one }) => ({
+  user: one(users, { fields: [ventureNotes.userId], references: [users.id] }),
+  project: one(projects, { fields: [ventureNotes.projectId], references: [projects.id] }),
+}));
+
+export const codeSnippetsRelations = relations(codeSnippets, ({ one }) => ({
+  user: one(users, { fields: [codeSnippets.userId], references: [users.id] }),
+}));
+
+export const monitorTargetsRelations = relations(monitorTargets, ({ one, many }) => ({
+  user: one(users, { fields: [monitorTargets.userId], references: [users.id] }),
+  project: one(projects, { fields: [monitorTargets.projectId], references: [projects.id] }),
+  incidents: many(monitorIncidents),
+  checks: many(monitorChecks),
+  securityEvents: many(securityEvents),
+}));
+
+export const monitorChecksRelations = relations(monitorChecks, ({ one }) => ({
+  target: one(monitorTargets, { fields: [monitorChecks.targetId], references: [monitorTargets.id] }),
+}));
+
+export const monitorIncidentsRelations = relations(monitorIncidents, ({ one }) => ({
+  target: one(monitorTargets, { fields: [monitorIncidents.targetId], references: [monitorTargets.id] }),
+}));
+
+export const securityEventsRelations = relations(securityEvents, ({ one }) => ({
+  user: one(users, { fields: [securityEvents.userId], references: [users.id] }),
+  target: one(monitorTargets, { fields: [securityEvents.targetId], references: [monitorTargets.id] }),
 }));
 
 export const notificationsRelations = relations(notifications, ({ one }) => ({
-  ticket: one(tickets, {
-    fields: [notifications.ticketId],
-    references: [tickets.ticketId],
-  }),
-  user: one(users, {
-    fields: [notifications.digitalId],
-    references: [users.digitalId],
-  }),
+  user: one(users, { fields: [notifications.userId], references: [users.id] }),
 }));
 
-export const auditLogsRelations = relations(auditLogs, ({ one }) => ({
-  organization: one(organizations, {
-    fields: [auditLogs.orgId],
-    references: [organizations.orgId],
-  }),
-  actor: one(users, {
-    fields: [auditLogs.actorDigitalId],
-    references: [users.digitalId],
-  }),
+export const communicationLogsRelations = relations(communicationLogs, ({ one }) => ({
+  user: one(users, { fields: [communicationLogs.userId], references: [users.id] }),
+  client: one(clients, { fields: [communicationLogs.clientId], references: [clients.id] }),
+  project: one(projects, { fields: [communicationLogs.projectId], references: [projects.id] }),
+  invoice: one(invoices, { fields: [communicationLogs.invoiceId], references: [invoices.id] }),
 }));
 
-// =======================
-// TYPES (INFER TYPES)
-// =======================
+export const gearItemsRelations = relations(gearItems, ({ one }) => ({
+  user: one(users, { fields: [gearItems.userId], references: [users.id] }),
+}));
+
+export const studyTopicsRelations = relations(studyTopics, ({ one, many }) => ({
+  user: one(users, { fields: [studyTopics.userId], references: [users.id] }),
+  studyItems: many(studyItems),
+}));
+
+export const studyItemsRelations = relations(studyItems, ({ one }) => ({
+  user: one(users, { fields: [studyItems.userId], references: [users.id] }),
+  topic: one(studyTopics, { fields: [studyItems.topicId], references: [studyTopics.id] }),
+}));
+
+export const securityChecklistItemsRelations = relations(securityChecklistItems, ({ one }) => ({
+  user: one(users, { fields: [securityChecklistItems.userId], references: [users.id] }),
+  project: one(projects, { fields: [securityChecklistItems.projectId], references: [projects.id] }),
+}));
+
+export const periodicReviewsRelations = relations(periodicReviews, ({ one }) => ({
+  user: one(users, { fields: [periodicReviews.userId], references: [users.id] }),
+}));
+
+export const milestonesRelations = relations(milestones, ({ one, many }) => ({
+  user: one(users, { fields: [milestones.userId], references: [users.id] }),
+  mediaAssets: many(mediaAssets),
+}));
+
+export const vaultItemsRelations = relations(vaultItems, ({ one }) => ({
+  user: one(users, { fields: [vaultItems.userId], references: [users.id] }),
+}));
+
+export const offlineSyncQueueRelations = relations(offlineSyncQueue, ({ one }) => ({
+  user: one(users, { fields: [offlineSyncQueue.userId], references: [users.id] }),
+}));
+
+export const playbookRulesRelations = relations(playbookRules, ({ one }) => ({
+  user: one(users, { fields: [playbookRules.userId], references: [users.id] }),
+}));
+
+export const mediaAssetsRelations = relations(mediaAssets, ({ one }) => ({
+  user: one(users, { fields: [mediaAssets.userId], references: [users.id] }),
+  project: one(projects, { fields: [mediaAssets.projectId], references: [projects.id] }),
+  milestone: one(milestones, { fields: [mediaAssets.milestoneId], references: [milestones.id] }),
+  projectBoardItem: one(projectBoardItems, { fields: [mediaAssets.projectBoardItemId], references: [projectBoardItems.id] }),
+  moneyTransaction: one(moneyTransactions, { fields: [mediaAssets.moneyTransactionId], references: [moneyTransactions.id] }),
+}));
+
+// ============================================================================
+// INFERRED TYPES
+// ============================================================================
 
 export type TSelectUser = typeof users.$inferSelect;
 export type TInsertUser = typeof users.$inferInsert;
 
+export type TSelectUserSettings = typeof userSettings.$inferSelect;
+export type TInsertUserSettings = typeof userSettings.$inferInsert;
+
+export type TSelectUserAuthIdentity = typeof userAuthIdentities.$inferSelect;
+export type TInsertUserAuthIdentity = typeof userAuthIdentities.$inferInsert;
+
+export type TSelectUserSession = typeof userSessions.$inferSelect;
+export type TInsertUserSession = typeof userSessions.$inferInsert;
+
 export type TSelectRefreshToken = typeof refreshTokens.$inferSelect;
 export type TInsertRefreshToken = typeof refreshTokens.$inferInsert;
 
-export type TSelectOrg = typeof organizations.$inferSelect;
-export type TInsertOrg = typeof organizations.$inferInsert;
+export type TSelectAuthToken = typeof authTokens.$inferSelect;
+export type TInsertAuthToken = typeof authTokens.$inferInsert;
 
-export type TSelectOrgMember = typeof organizationMembers.$inferSelect;
-export type TInsertOrgMember = typeof organizationMembers.$inferInsert;
+export type TSelectLoginChallenge = typeof loginChallenges.$inferSelect;
+export type TInsertLoginChallenge = typeof loginChallenges.$inferInsert;
 
-export type TSelectEventStaff = typeof eventStaff.$inferSelect;
-export type TInsertEventStaff = typeof eventStaff.$inferInsert;
+export type TSelectDevicePushToken = typeof devicePushTokens.$inferSelect;
+export type TInsertDevicePushToken = typeof devicePushTokens.$inferInsert;
 
-export type TSelectWallet = typeof wallets.$inferSelect;
-export type TInsertWallet = typeof wallets.$inferInsert;
+export type TSelectDailyTask = typeof dailyTasks.$inferSelect;
+export type TInsertDailyTask = typeof dailyTasks.$inferInsert;
 
-export type TSelectPayout = typeof payouts.$inferSelect;
-export type TInsertPayout = typeof payouts.$inferInsert;
+export type TSelectEnergyCheckIn = typeof energyCheckIns.$inferSelect;
+export type TInsertEnergyCheckIn = typeof energyCheckIns.$inferInsert;
 
-export type TSelectPayoutMethod = typeof organizerPayoutMethods.$inferSelect;
-export type TInsertPayoutMethod = typeof organizerPayoutMethods.$inferInsert;
+export type TSelectFocusSession = typeof focusSessions.$inferSelect;
+export type TInsertFocusSession = typeof focusSessions.$inferInsert;
 
-export type TSelectVenue = typeof venues.$inferSelect;
-export type TInsertVenue = typeof venues.$inferInsert;
+export type TSelectBrainDump = typeof brainDumps.$inferSelect;
+export type TInsertBrainDump = typeof brainDumps.$inferInsert;
 
-export type TSelectEvent = typeof events.$inferSelect;
-export type TInsertEvent = typeof events.$inferInsert;
+export type TSelectFieldNote = typeof fieldNotes.$inferSelect;
+export type TInsertFieldNote = typeof fieldNotes.$inferInsert;
 
-export type TSelectTicketType = typeof ticketTypes.$inferSelect;
-export type TInsertTicketType = typeof ticketTypes.$inferInsert;
+export type TSelectHealthLog = typeof healthLogs.$inferSelect;
+export type TInsertHealthLog = typeof healthLogs.$inferInsert;
 
-export type TSelectPromoCode = typeof promoCodes.$inferSelect;
-export type TInsertPromoCode = typeof promoCodes.$inferInsert;
+export type TSelectContextBookmark = typeof contextBookmarks.$inferSelect;
+export type TInsertContextBookmark = typeof contextBookmarks.$inferInsert;
 
-export type TSelectBooking = typeof bookings.$inferSelect;
-export type TInsertBooking = typeof bookings.$inferInsert;
+export type TSelectClient = typeof clients.$inferSelect;
+export type TInsertClient = typeof clients.$inferInsert;
 
-export type TSelectBookingItem = typeof bookingItems.$inferSelect;
-export type TInsertBookingItem = typeof bookingItems.$inferInsert;
+export type TSelectInvoice = typeof invoices.$inferSelect;
+export type TInsertInvoice = typeof invoices.$inferInsert;
 
-export type TSelectTicket = typeof tickets.$inferSelect;
-export type TInsertTicket = typeof tickets.$inferInsert;
+export type TSelectMpesaStkRequest = typeof mpesaStkRequests.$inferSelect;
+export type TInsertMpesaStkRequest = typeof mpesaStkRequests.$inferInsert;
 
-export type TSelectScannerLog = typeof scannerLogs.$inferSelect;
-export type TInsertScannerLog = typeof scannerLogs.$inferInsert;
+export type TSelectPaymentEvent = typeof paymentEvents.$inferSelect;
+export type TInsertPaymentEvent = typeof paymentEvents.$inferInsert;
 
-export type TSelectPayment = typeof payments.$inferSelect;
-export type TInsertPayment = typeof payments.$inferInsert;
+export type TSelectSavingsBucket = typeof savingsBuckets.$inferSelect;
+export type TInsertSavingsBucket = typeof savingsBuckets.$inferInsert;
 
-export type TSelectRefund = typeof refunds.$inferSelect;
-export type TInsertRefund = typeof refunds.$inferInsert;
+export type TSelectMoneyTransaction = typeof moneyTransactions.$inferSelect;
+export type TInsertMoneyTransaction = typeof moneyTransactions.$inferInsert;
 
-export type TSelectSupportTicket = typeof supportTickets.$inferSelect;
-export type TInsertSupportTicket = typeof supportTickets.$inferInsert;
+export type TSelectSubscription = typeof subscriptions.$inferSelect;
+export type TInsertSubscription = typeof subscriptions.$inferInsert;
 
-export type TSelectMedia = typeof media.$inferSelect;
-export type TInsertMedia = typeof media.$inferInsert;
+export type TSelectProject = typeof projects.$inferSelect;
+export type TInsertProject = typeof projects.$inferInsert;
 
-export type TSelectResponse = typeof responses.$inferSelect;
-export type TInsertResponse = typeof responses.$inferInsert;
+export type TSelectProjectBoardItem = typeof projectBoardItems.$inferSelect;
+export type TInsertProjectBoardItem = typeof projectBoardItems.$inferInsert;
+
+export type TSelectVentureNote = typeof ventureNotes.$inferSelect;
+export type TInsertVentureNote = typeof ventureNotes.$inferInsert;
+
+export type TSelectCodeSnippet = typeof codeSnippets.$inferSelect;
+export type TInsertCodeSnippet = typeof codeSnippets.$inferInsert;
+
+export type TSelectMonitorTarget = typeof monitorTargets.$inferSelect;
+export type TInsertMonitorTarget = typeof monitorTargets.$inferInsert;
+
+export type TSelectMonitorCheck = typeof monitorChecks.$inferSelect;
+export type TInsertMonitorCheck = typeof monitorChecks.$inferInsert;
+
+export type TSelectMonitorIncident = typeof monitorIncidents.$inferSelect;
+export type TInsertMonitorIncident = typeof monitorIncidents.$inferInsert;
+
+export type TSelectSecurityEvent = typeof securityEvents.$inferSelect;
+export type TInsertSecurityEvent = typeof securityEvents.$inferInsert;
 
 export type TSelectNotification = typeof notifications.$inferSelect;
 export type TInsertNotification = typeof notifications.$inferInsert;
 
-export type TSelectAuditLog = typeof auditLogs.$inferSelect;
-export type TInsertAuditLog = typeof auditLogs.$inferInsert;
+export type TSelectCommunicationLog = typeof communicationLogs.$inferSelect;
+export type TInsertCommunicationLog = typeof communicationLogs.$inferInsert;
 
-export type TSelectOrganizerVerification = typeof organizerVerifications.$inferSelect;
-export type TInsertOrganizerVerification = typeof organizerVerifications.$inferInsert;
+export type TSelectGearItem = typeof gearItems.$inferSelect;
+export type TInsertGearItem = typeof gearItems.$inferInsert;
+
+export type TSelectStudyTopic = typeof studyTopics.$inferSelect;
+export type TInsertStudyTopic = typeof studyTopics.$inferInsert;
+
+export type TSelectStudyItem = typeof studyItems.$inferSelect;
+export type TInsertStudyItem = typeof studyItems.$inferInsert;
+
+export type TSelectSecurityChecklistItem = typeof securityChecklistItems.$inferSelect;
+export type TInsertSecurityChecklistItem = typeof securityChecklistItems.$inferInsert;
+
+export type TSelectPeriodicReview = typeof periodicReviews.$inferSelect;
+export type TInsertPeriodicReview = typeof periodicReviews.$inferInsert;
+
+export type TSelectMilestone = typeof milestones.$inferSelect;
+export type TInsertMilestone = typeof milestones.$inferInsert;
+
+export type TSelectVaultItem = typeof vaultItems.$inferSelect;
+export type TInsertVaultItem = typeof vaultItems.$inferInsert;
+
+export type TSelectOfflineSyncQueue = typeof offlineSyncQueue.$inferSelect;
+export type TInsertOfflineSyncQueue = typeof offlineSyncQueue.$inferInsert;
+
+export type TSelectPlaybookRule = typeof playbookRules.$inferSelect;
+export type TInsertPlaybookRule = typeof playbookRules.$inferInsert;
+
+export type TSelectMediaAsset = typeof mediaAssets.$inferSelect;
+export type TInsertMediaAsset = typeof mediaAssets.$inferInsert;

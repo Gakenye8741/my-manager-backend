@@ -1,105 +1,1264 @@
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+    and,
+    desc,
+    eq,
+    gt,
+    isNull,
+    lt,
+    or,
+    sql,
+} from "drizzle-orm";
+
 import db from "../drizzle/db";
-import { eq } from "drizzle-orm";
-import { TSelectUser, TInsertUser, users } from "../drizzle/schema";
+import {
+    TSelectUser,
+    TInsertUser,
+    TSelectUserAuthIdentity,
+    users,
+    userAuthIdentities,
+    userSettings,
+    userSessions,
+    refreshTokens,
+    authTokens,
+} from "../drizzle/schema";
 
-export const registerUserService = async (user: TInsertUser): Promise<TSelectUser> => {
-    const [newUser] = await db.insert(users).values(user).returning();
+// ============================================================================
+// CONSTANTS
+// ============================================================================
 
-    if (!newUser) {
-        throw new Error("Failed to create user");
+export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+export const LOCKOUT_MINUTES = 15;
+
+export const EMAIL_CODE_TTL_MINUTES = 15;
+export const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ============================================================================
+// ERRORS
+// ============================================================================
+
+export type AuthErrorCode =
+    | "USER_NOT_FOUND"
+    | "EMAIL_TAKEN"
+    | "OWNER_EXISTS"
+    | "IDENTITY_TAKEN"
+    | "REGISTRATION_FAILED"
+    | "ACCOUNT_LOCKED"
+    | "INVALID_CODE"
+    | "TOO_MANY_ATTEMPTS"
+    | "INVALID_TOKEN"
+    | "SESSION_INVALID"
+    | "TOKEN_REUSE"
+    | "CONFIG_ERROR";
+
+export class AuthServiceError extends Error {
+    public readonly code: AuthErrorCode;
+    public readonly status: number;
+
+    constructor(
+        message: string,
+        code: AuthErrorCode,
+        status = 400
+    ) {
+        super(message);
+
+        this.name = "AuthServiceError";
+        this.code = code;
+        this.status = status;
+
+        Object.setPrototypeOf(this, new.target.prototype);
+    }
+}
+
+// ============================================================================
+// INTERNAL HELPERS
+// ============================================================================
+
+const normalizeEmail = (email: string): string =>
+    email.trim().toLowerCase();
+
+/**
+ * Retrieves PostgreSQL errors, including errors wrapped by Drizzle.
+ */
+const getPgError = (
+    err: unknown
+): { code?: string; constraint?: string } => {
+    if (!err || typeof err !== "object") return {};
+
+    const error = err as {
+        code?: string;
+        constraint?: string;
+        cause?: {
+            code?: string;
+            constraint?: string;
+        };
+    };
+
+    if (error.cause?.code) {
+        return error.cause;
     }
 
-    return newUser;
+    return error;
+};
+
+/**
+ * HMAC-SHA256 for password-reset tokens and email-verification codes.
+ *
+ * Only the HMAC is stored in the database.
+ *
+ * AUTH_TOKEN_SECRET should be a securely generated random secret.
+ */
+const hashSecret = (value: string): string => {
+    const secret = process.env.AUTH_TOKEN_SECRET;
+
+    if (!secret || secret.length < 32) {
+        throw new AuthServiceError(
+            "AUTH_TOKEN_SECRET is missing or too weak",
+            "CONFIG_ERROR",
+            500
+        );
+    }
+
+    return createHmac("sha256", secret)
+        .update(value)
+        .digest("hex");
+};
+
+/**
+ * Constant-time comparison of hexadecimal hashes.
+ */
+const safeEqualHex = (
+    first: string,
+    second: string
+): boolean => {
+    if (
+        typeof first !== "string" ||
+        typeof second !== "string" ||
+        !/^[a-f0-9]{64}$/i.test(first) ||
+        !/^[a-f0-9]{64}$/i.test(second)
+    ) {
+        return false;
+    }
+
+    const firstBuffer = Buffer.from(first, "hex");
+    const secondBuffer = Buffer.from(second, "hex");
+
+    return (
+        firstBuffer.length === secondBuffer.length &&
+        timingSafeEqual(firstBuffer, secondBuffer)
+    );
+};
+
+const assertValidEmail = (email: string): void => {
+    if (
+        typeof email !== "string" ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+    ) {
+        throw new AuthServiceError(
+            "Invalid email address",
+            "USER_NOT_FOUND",
+            400
+        );
+    }
+};
+
+const assertValidSecret = (
+    value: string,
+    label: string
+): void => {
+    if (
+        typeof value !== "string" ||
+        value.length < 6 ||
+        value.length > 512
+    ) {
+        throw new AuthServiceError(
+            `Invalid ${label}`,
+            "INVALID_TOKEN",
+            400
+        );
+    }
+};
+
+// ============================================================================
+// REGISTRATION
+// ============================================================================
+
+export interface RegisterUserOptions {
+    /** Argon2id hash generated by the controller. */
+    passwordHash?: string;
+
+    /** Clerk user ID. */
+    clerkUserId?: string;
+
+    /** Whether the identity email is already verified. */
+    emailVerified?: boolean;
 }
 
-export const getUserByEmailService = async (email: string): Promise<TSelectUser | undefined> => {
-    const user = await db.query.users.findFirst({
-        where: eq(users.email, email)
+/**
+ * Creates a user, their authentication identities and default settings
+ * in one database transaction.
+ *
+ * The database remains responsible for enforcing the single-owner rule.
+ */
+export const registerUserService = async (
+    user: TInsertUser,
+    options: RegisterUserOptions = {}
+): Promise<TSelectUser> => {
+    const email = normalizeEmail(user.email);
+
+    assertValidEmail(email);
+
+    if (!options.passwordHash && !options.clerkUserId) {
+        throw new AuthServiceError(
+            "At least one authentication method is required",
+            "REGISTRATION_FAILED",
+            400
+        );
+    }
+
+    if (
+        options.clerkUserId !== undefined &&
+        !options.clerkUserId.trim()
+    ) {
+        throw new AuthServiceError(
+            "Invalid Clerk identity",
+            "IDENTITY_TAKEN",
+            400
+        );
+    }
+
+    try {
+        return await db.transaction(async (tx) => {
+            const [created] = await tx
+                .insert(users)
+                .values({
+                    ...user,
+                    email,
+                })
+                .returning();
+
+            if (!created) {
+                throw new AuthServiceError(
+                    "Failed to create user",
+                    "REGISTRATION_FAILED",
+                    500
+                );
+            }
+
+            const now = new Date();
+            const verifiedAt = options.emailVerified ? now : null;
+            const hasClerk = !!options.clerkUserId;
+
+            if (options.clerkUserId) {
+                await tx.insert(userAuthIdentities).values({
+                    userId: created.id,
+                    provider: "clerk",
+                    providerUserId: options.clerkUserId,
+                    email,
+                    emailVerifiedAt: verifiedAt,
+                    isPrimary: true,
+                    lastUsedAt: now,
+                });
+            }
+
+            if (options.passwordHash) {
+                await tx.insert(userAuthIdentities).values({
+                    userId: created.id,
+                    provider: "local",
+                    providerUserId: `local:${email}`,
+                    email,
+                    emailVerifiedAt: verifiedAt,
+                    passwordHash: options.passwordHash,
+                    isPrimary: !hasClerk,
+                });
+            }
+
+            await tx
+                .insert(userSettings)
+                .values({
+                    userId: created.id,
+                })
+                .onConflictDoNothing();
+
+            return created;
+        });
+    } catch (err) {
+        if (err instanceof AuthServiceError) {
+            throw err;
+        }
+
+        const pg = getPgError(err);
+
+        if (pg.code === "23505") {
+            const constraint = pg.constraint ?? "";
+
+            if (constraint.includes("single_owner")) {
+                throw new AuthServiceError(
+                    "An owner account already exists",
+                    "OWNER_EXISTS",
+                    409
+                );
+            }
+
+            if (
+                constraint.includes("provider_uid") ||
+                constraint.includes("user_provider")
+            ) {
+                throw new AuthServiceError(
+                    "This identity is already linked to a user",
+                    "IDENTITY_TAKEN",
+                    409
+                );
+            }
+
+            if (constraint.includes("email")) {
+                throw new AuthServiceError(
+                    "A user with this email already exists",
+                    "EMAIL_TAKEN",
+                    409
+                );
+            }
+
+            throw new AuthServiceError(
+                "Account already exists",
+                "EMAIL_TAKEN",
+                409
+            );
+        }
+
+        throw err;
+    }
+};
+
+/**
+ * Checks whether the owner account already exists.
+ */
+export const isOwnerRegisteredService = async (): Promise<boolean> => {
+    const owner = await db.query.users.findFirst({
+        where: eq(users.role, "owner"),
+        columns: {
+            id: true,
+        },
     });
-    
-    return user;
-}
 
-export const getUserById = async (id: number): Promise<TSelectUser | undefined> => {
-    const user = await db.query.users.findFirst({
-        where: eq(users.digitalId, id)
+    return !!owner;
+};
+
+// ============================================================================
+// USER LOOKUPS
+// ============================================================================
+
+export const getUserByEmailService = async (
+    email: string
+): Promise<TSelectUser | undefined> => {
+    assertValidEmail(email);
+
+    return db.query.users.findFirst({
+        where: eq(users.email, normalizeEmail(email)),
+    });
+};
+
+/**
+ * UUID-based user lookup.
+ */
+export const getUserById = async (
+    id: string
+): Promise<TSelectUser | undefined> => {
+    return db.query.users.findFirst({
+        where: eq(users.id, id),
+    });
+};
+
+export const getUserByIdService = getUserById;
+
+/**
+ * Resolves a Clerk user ID to its associated local user.
+ */
+export const getUserByClerkIdService = async (
+    clerkUserId: string
+): Promise<TSelectUser | undefined> => {
+    if (!clerkUserId?.trim()) return undefined;
+
+    const identity = await db.query.userAuthIdentities.findFirst({
+        where: and(
+            eq(userAuthIdentities.provider, "clerk"),
+            eq(userAuthIdentities.providerUserId, clerkUserId)
+        ),
+        with: {
+            user: true,
+        },
     });
 
-    return user;
-}
+    return identity?.user;
+};
 
-// Save password reset token and expiration in the database
-export const savePasswordResetTokenService = async (email: string, token: string, expiresAt: Date): Promise<void> => {
-    const result = await db.update(users)
+/**
+ * Retrieves the local password identity associated with an email.
+ */
+export const getLocalIdentityByEmailService = async (
+    email: string
+): Promise<{
+    user: TSelectUser;
+    identity: TSelectUserAuthIdentity;
+} | undefined> => {
+    const user = await getUserByEmailService(email);
+
+    if (!user) return undefined;
+
+    const identity = await db.query.userAuthIdentities.findFirst({
+        where: and(
+            eq(userAuthIdentities.userId, user.id),
+            eq(userAuthIdentities.provider, "local")
+        ),
+    });
+
+    if (!identity) return undefined;
+
+    return {
+        user,
+        identity,
+    };
+};
+
+// ============================================================================
+// CLERK IDENTITY LINKING
+// ============================================================================
+
+/**
+ * Links or refreshes a Clerk identity.
+ *
+ * The existing local identity is preserved.
+ */
+export const linkClerkIdentityService = async (
+    userId: string,
+    clerkUserId: string,
+    email?: string
+): Promise<void> => {
+    if (!clerkUserId?.trim()) {
+        throw new AuthServiceError(
+            "Invalid Clerk identity",
+            "IDENTITY_TAKEN",
+            400
+        );
+    }
+
+    const normalizedEmail = email
+        ? normalizeEmail(email)
+        : null;
+
+    const now = new Date();
+
+    try {
+        await db
+            .insert(userAuthIdentities)
+            .values({
+                userId,
+                provider: "clerk",
+                providerUserId: clerkUserId,
+                email: normalizedEmail,
+                lastUsedAt: now,
+            })
+            .onConflictDoUpdate({
+                target: [
+                    userAuthIdentities.userId,
+                    userAuthIdentities.provider,
+                ],
+                set: {
+                    providerUserId: clerkUserId,
+                    email: normalizedEmail,
+                    lastUsedAt: now,
+                    updatedAt: now,
+                },
+            });
+    } catch (err) {
+        if (getPgError(err).code === "23505") {
+            throw new AuthServiceError(
+                "This Clerk account is linked to another user",
+                "IDENTITY_TAKEN",
+                409
+            );
+        }
+
+        throw err;
+    }
+};
+
+// ============================================================================
+// LOGIN PROTECTION
+// ============================================================================
+
+export const isIdentityLocked = (
+    identity: Pick<TSelectUserAuthIdentity, "lockedUntil">
+): boolean => {
+    return (
+        !!identity.lockedUntil &&
+        identity.lockedUntil > new Date()
+    );
+};
+
+/**
+ * Atomically records a failed login attempt.
+ *
+ * The counter and lockout timestamp are updated in one SQL statement,
+ * avoiding the previous two-update race condition.
+ */
+export const recordFailedLoginService = async (
+    email: string
+): Promise<{
+    attempts: number;
+    lockedUntil: Date | null;
+} | null> => {
+    const found = await getLocalIdentityByEmailService(email);
+
+    if (!found) return null;
+
+    const now = new Date();
+    const lockoutUntil = new Date(
+        now.getTime() + LOCKOUT_MINUTES * 60 * 1000
+    );
+
+    const [updated] = await db
+        .update(userAuthIdentities)
         .set({
-            passwordResetToken: token,
-            passwordResetExpiresAt: expiresAt,
-            updatedAt: new Date()
+            failedLoginAttempts: sql`
+                ${userAuthIdentities.failedLoginAttempts} + 1
+            `,
+            lockedUntil: sql`
+                CASE
+                    WHEN ${userAuthIdentities.failedLoginAttempts} + 1 >= ${MAX_FAILED_LOGIN_ATTEMPTS}
+                    THEN ${lockoutUntil}
+                    ELSE ${userAuthIdentities.lockedUntil}
+                END
+            `,
+            updatedAt: now,
         })
-        .where(eq(users.email, email))
-        .returning();
+        .where(
+            eq(userAuthIdentities.id, found.identity.id)
+        )
+        .returning({
+            attempts: userAuthIdentities.failedLoginAttempts,
+            lockedUntil: userAuthIdentities.lockedUntil,
+        });
 
-    if (result.length === 0) {
-        throw new Error("User not found");
+    if (!updated) return null;
+
+    return {
+        attempts: updated.attempts,
+        lockedUntil: updated.lockedUntil,
+    };
+};
+
+// ============================================================================
+// PASSWORD RESET
+// ============================================================================
+
+/**
+ * Saves a password-reset token.
+ *
+ * Previous active reset tokens for the same user are consumed.
+ */
+export const savePasswordResetTokenService = async (
+    email: string,
+    token: string,
+    expiresAt: Date
+): Promise<void> => {
+    assertValidSecret(token, "password reset token");
+
+    if (!(expiresAt instanceof Date) || expiresAt <= new Date()) {
+        throw new AuthServiceError(
+            "Invalid password reset expiration",
+            "INVALID_TOKEN",
+            400
+        );
     }
-}
 
-// Find user by valid reset token and check expiration
-export const getUserByResetTokenService = async (token: string): Promise<TSelectUser | undefined> => {
-    const user = await db.query.users.findFirst({
-        where: eq(users.passwordResetToken, token)
+    const user = await getUserByEmailService(email);
+
+    if (!user) {
+        throw new AuthServiceError(
+            "User not found",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    const tokenHash = hashSecret(token);
+
+    await db.transaction(async (tx) => {
+        await tx
+            .select({
+                id: users.id,
+            })
+            .from(users)
+            .where(eq(users.id, user.id))
+            .for("update");
+
+        const now = new Date();
+
+        await tx
+            .update(authTokens)
+            .set({
+                consumedAt: now,
+            })
+            .where(
+                and(
+                    eq(authTokens.userId, user.id),
+                    eq(authTokens.purpose, "password_reset"),
+                    isNull(authTokens.consumedAt)
+                )
+            );
+
+        await tx.insert(authTokens).values({
+            userId: user.id,
+            purpose: "password_reset",
+            tokenHash,
+            expiresAt,
+        });
+    });
+};
+
+/**
+ * Finds the user associated with a valid password-reset token.
+ *
+ * This is a lookup operation. The token must still be consumed atomically
+ * when the password is actually changed.
+ */
+export const getUserByResetTokenService = async (
+    token: string
+): Promise<TSelectUser | undefined> => {
+    assertValidSecret(token, "password reset token");
+
+    const record = await db.query.authTokens.findFirst({
+        where: and(
+            eq(authTokens.purpose, "password_reset"),
+            eq(authTokens.tokenHash, hashSecret(token)),
+            isNull(authTokens.consumedAt),
+            gt(authTokens.expiresAt, new Date())
+        ),
     });
 
-    if (!user || !user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
+    if (!record) return undefined;
+
+    const user = await getUserById(record.userId);
+
+    if (!user || !user.isActive) {
         return undefined;
     }
 
     return user;
-}
+};
 
-export const updateUserPasswordService = async (email: string, newPassword: string): Promise<string> => {
-    const result = await db.update(users)
-        .set({ 
-            password: newPassword, 
-            passwordResetToken: null, 
-            passwordResetExpiresAt: null, 
+/**
+ * Internal password-update operation.
+ *
+ * Updates or creates the local identity, consumes reset tokens and revokes
+ * every existing session and refresh token.
+ */
+const applyPasswordUpdate = async (
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    user: TSelectUser,
+    newPassword: string,
+    now: Date
+): Promise<void> => {
+    const updated = await tx
+        .update(userAuthIdentities)
+        .set({
+            passwordHash: newPassword,
             failedLoginAttempts: 0,
             lockedUntil: null,
-            updatedAt: new Date() 
+            updatedAt: now,
         })
-        .where(eq(users.email, email))
-        .returning();
+        .where(
+            and(
+                eq(userAuthIdentities.userId, user.id),
+                eq(userAuthIdentities.provider, "local")
+            )
+        )
+        .returning({
+            id: userAuthIdentities.id,
+        });
 
-    if (result.length === 0) {
-        throw new Error("User not found or password update failed");
+    if (updated.length === 0) {
+        const existing = await tx
+            .select({
+                id: userAuthIdentities.id,
+            })
+            .from(userAuthIdentities)
+            .where(eq(userAuthIdentities.userId, user.id))
+            .limit(1);
+
+        await tx.insert(userAuthIdentities).values({
+            userId: user.id,
+            provider: "local",
+            providerUserId: `local:${user.email}`,
+            email: user.email,
+            passwordHash: newPassword,
+            isPrimary: existing.length === 0,
+        });
     }
-    
+
+    await tx
+        .update(authTokens)
+        .set({
+            consumedAt: now,
+        })
+        .where(
+            and(
+                eq(authTokens.userId, user.id),
+                eq(authTokens.purpose, "password_reset"),
+                isNull(authTokens.consumedAt)
+            )
+        );
+
+    await tx
+        .update(refreshTokens)
+        .set({
+            revokedAt: now,
+            revokedReason: "password_reset",
+        })
+        .where(
+            and(
+                eq(refreshTokens.userId, user.id),
+                isNull(refreshTokens.revokedAt)
+            )
+        );
+
+    await tx
+        .update(userSessions)
+        .set({
+            revokedAt: now,
+            isDefaultDevice: false,
+        })
+        .where(
+            and(
+                eq(userSessions.userId, user.id),
+                isNull(userSessions.revokedAt)
+            )
+        );
+};
+
+/**
+ * Updates the password using a previously identified user.
+ *
+ * Kept for compatibility with the existing controller.
+ *
+ * IMPORTANT:
+ * The controller currently performs token lookup separately. Replace that
+ * flow with updatePasswordWithResetTokenService when updating the controller
+ * so reset-token validation and consumption become atomic.
+ */
+export const updateUserPasswordService = async (
+    email: string,
+    newPassword: string
+): Promise<string> => {
+    assertValidEmail(email);
+
+    if (!newPassword) {
+        throw new AuthServiceError(
+            "Invalid password hash",
+            "REGISTRATION_FAILED",
+            400
+        );
+    }
+
+    const user = await getUserByEmailService(email);
+
+    if (!user) {
+        throw new AuthServiceError(
+            "User not found or password update failed",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+        await tx
+            .select({
+                id: users.id,
+            })
+            .from(users)
+            .where(eq(users.id, user.id))
+            .for("update");
+
+        await applyPasswordUpdate(
+            tx,
+            user,
+            newPassword,
+            now
+        );
+    });
+
     return "Password updated successfully";
-}
+};
 
-export const updateVerificationStatusService = async (email: string, status: boolean, otp: string | null): Promise<string> => {
-    const result = await db.update(users)
-        .set({ 
-            emailVerified: status, 
-            confirmationCode: otp ?? "", 
-            updatedAt: new Date() 
-        })
-        .where(eq(users.email, email))
-        .returning();
+/**
+ * Secure alternative for the password-reset controller.
+ *
+ * Validates and consumes the exact reset token in the same transaction
+ * that changes the password.
+ *
+ * This prevents two concurrent requests from using the same reset token.
+ */
+export const updatePasswordWithResetTokenService = async (
+    token: string,
+    newPassword: string
+): Promise<string> => {
+    assertValidSecret(token, "password reset token");
 
-    if (result.length === 0) {
-        throw new Error("User not found or verification status update failed");
+    if (!newPassword) {
+        throw new AuthServiceError(
+            "Invalid password hash",
+            "REGISTRATION_FAILED",
+            400
+        );
     }
-    
-    return "Verification status updated successfully";
-}
 
-export const updateLastLoginService = async (digitalId: number): Promise<void> => {
-    await db.update(users)
-        .set({ 
-            lastLoginAt: new Date(), 
-            failedLoginAttempts: 0,
-            updatedAt: new Date() 
-        })
-        .where(eq(users.digitalId, digitalId));
-}
+    const tokenHash = hashSecret(token);
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+        const [record] = await tx
+            .select()
+            .from(authTokens)
+            .where(
+                and(
+                    eq(authTokens.purpose, "password_reset"),
+                    eq(authTokens.tokenHash, tokenHash),
+                    isNull(authTokens.consumedAt),
+                    gt(authTokens.expiresAt, now)
+                )
+            )
+            .for("update");
+
+        if (!record) {
+            return false;
+        }
+
+        const [user] = await tx
+            .select()
+            .from(users)
+            .where(eq(users.id, record.userId))
+            .for("update");
+
+        if (!user || !user.isActive) {
+            return false;
+        }
+
+        // Consume the exact token before applying the password update.
+        const [consumed] = await tx
+            .update(authTokens)
+            .set({
+                consumedAt: now,
+            })
+            .where(
+                and(
+                    eq(authTokens.id, record.id),
+                    isNull(authTokens.consumedAt),
+                    gt(authTokens.expiresAt, now)
+                )
+            )
+            .returning({
+                id: authTokens.id,
+            });
+
+        if (!consumed) {
+            return false;
+        }
+
+        await applyPasswordUpdate(
+            tx,
+            user,
+            newPassword,
+            now
+        );
+
+        return true;
+    });
+
+    if (!result) {
+        throw new AuthServiceError(
+            "Password reset token is invalid or expired",
+            "INVALID_TOKEN",
+            400
+        );
+    }
+
+    return "Password updated successfully";
+};
+
+// ============================================================================
+// EMAIL VERIFICATION
+// ============================================================================
+
+/**
+ * Saves a new email-verification code and consumes previous pending codes.
+ */
+export const saveEmailVerificationCodeService = async (
+    email: string,
+    code: string,
+    ttlMinutes: number = EMAIL_CODE_TTL_MINUTES
+): Promise<void> => {
+    assertValidSecret(code, "verification code");
+
+    if (
+        !Number.isFinite(ttlMinutes) ||
+        ttlMinutes <= 0 ||
+        ttlMinutes > 60
+    ) {
+        throw new AuthServiceError(
+            "Invalid verification-code expiration",
+            "CONFIG_ERROR",
+            500
+        );
+    }
+
+    const user = await getUserByEmailService(email);
+
+    if (!user) {
+        throw new AuthServiceError(
+            "User not found",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+        await tx
+            .select({
+                id: users.id,
+            })
+            .from(users)
+            .where(eq(users.id, user.id))
+            .for("update");
+
+        await tx
+            .update(authTokens)
+            .set({
+                consumedAt: now,
+            })
+            .where(
+                and(
+                    eq(authTokens.userId, user.id),
+                    eq(authTokens.purpose, "email_verification"),
+                    isNull(authTokens.consumedAt)
+                )
+            );
+
+        await tx.insert(authTokens).values({
+            userId: user.id,
+            purpose: "email_verification",
+            tokenHash: hashSecret(code),
+            expiresAt: new Date(
+                now.getTime() + ttlMinutes * 60 * 1000
+            ),
+        });
+    });
+};
+
+/**
+ * Verifies an email code.
+ *
+ * The token row is locked so concurrent verification attempts cannot
+ * successfully consume the same code twice.
+ */
+export const verifyEmailCodeService = async (
+    email: string,
+    code: string
+): Promise<boolean> => {
+    assertValidSecret(code, "verification code");
+
+    const user = await getUserByEmailService(email);
+
+    if (!user) {
+        throw new AuthServiceError(
+            "User not found",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    const submittedHash = hashSecret(code);
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+        const [record] = await tx
+            .select()
+            .from(authTokens)
+            .where(
+                and(
+                    eq(authTokens.userId, user.id),
+                    eq(authTokens.purpose, "email_verification"),
+                    isNull(authTokens.consumedAt),
+                    gt(authTokens.expiresAt, now)
+                )
+            )
+            .orderBy(desc(authTokens.createdAt))
+            .limit(1)
+            .for("update");
+
+        if (!record) {
+            return {
+                status: "invalid" as const,
+            };
+        }
+
+        if (record.attemptCount >= EMAIL_CODE_MAX_ATTEMPTS) {
+            return {
+                status: "too_many_attempts" as const,
+            };
+        }
+
+        if (!safeEqualHex(record.tokenHash, submittedHash)) {
+            await tx
+                .update(authTokens)
+                .set({
+                    attemptCount: sql`
+                        ${authTokens.attemptCount} + 1
+                    `,
+                })
+                .where(
+                    and(
+                        eq(authTokens.id, record.id),
+                        isNull(authTokens.consumedAt)
+                    )
+                );
+
+            return {
+                status: "invalid" as const,
+            };
+        }
+
+        const [identity] = await tx
+            .update(userAuthIdentities)
+            .set({
+                emailVerifiedAt: now,
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    eq(userAuthIdentities.userId, user.id),
+                    eq(userAuthIdentities.provider, "local")
+                )
+            )
+            .returning({
+                id: userAuthIdentities.id,
+            });
+
+        if (!identity) {
+            return {
+                status: "identity_missing" as const,
+            };
+        }
+
+        await tx
+            .update(authTokens)
+            .set({
+                consumedAt: now,
+            })
+            .where(
+                and(
+                    eq(authTokens.userId, user.id),
+                    eq(authTokens.purpose, "email_verification"),
+                    isNull(authTokens.consumedAt)
+                )
+            );
+
+        return {
+            status: "success" as const,
+        };
+    });
+
+    if (result.status === "too_many_attempts") {
+        throw new AuthServiceError(
+            "Too many attempts. Request a new code.",
+            "TOO_MANY_ATTEMPTS",
+            429
+        );
+    }
+
+    if (result.status === "identity_missing") {
+        throw new AuthServiceError(
+            "Local authentication identity not found",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    if (result.status === "invalid") {
+        throw new AuthServiceError(
+            "Verification code is invalid or has expired",
+            "INVALID_CODE",
+            400
+        );
+    }
+
+    return true;
+};
+
+/**
+ * Updates the verification state of the local identity.
+ *
+ * status=true:
+ *   Marks the local identity verified and consumes pending verification codes.
+ *
+ * status=false:
+ *   Clears verification and optionally creates a new pending code.
+ */
+export const updateVerificationStatusService = async (
+    email: string,
+    status: boolean,
+    otp: string | null
+): Promise<string> => {
+    const user = await getUserByEmailService(email);
+
+    if (!user) {
+        throw new AuthServiceError(
+            "User not found or verification status update failed",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    if (otp) {
+        assertValidSecret(otp, "verification code");
+    }
+
+    const now = new Date();
+
+    const updated = await db.transaction(async (tx) => {
+        const rows = await tx
+            .update(userAuthIdentities)
+            .set({
+                emailVerifiedAt: status ? now : null,
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    eq(userAuthIdentities.userId, user.id),
+                    eq(userAuthIdentities.provider, "local")
+                )
+            )
+            .returning({
+                id: userAuthIdentities.id,
+            });
+
+        if (rows.length === 0) return false;
+
+        await tx
+            .update(authTokens)
+            .set({
+                consumedAt: now,
+            })
+            .where(
+                and(
+                    eq(authTokens.userId, user.id),
+                    eq(authTokens.purpose, "email_verification"),
+                    isNull(authTokens.consumedAt)
+                )
+            );
+
+        if (!status && otp) {
+            await tx.insert(authTokens).values({
+                userId: user.id,
+                purpose: "email_verification",
+                tokenHash: hashSecret(otp),
+                expiresAt: new Date(
+                    now.getTime() +
+                    EMAIL_CODE_TTL_MINUTES * 60 * 1000
+                ),
+            });
+        }
+
+        return true;
+    });
+
+    if (!updated) {
+        throw new AuthServiceError(
+            "User not found or verification status update failed",
+            "USER_NOT_FOUND",
+            404
+        );
+    }
+
+    return "Verification status updated successfully";
+};
+
+// ============================================================================
+// LOGIN BOOKKEEPING
+// ============================================================================
+
+/**
+ * Called after a successful login.
+ *
+ * Updates the user login timestamp and identity last-used timestamp.
+ * Local authentication also resets the failed-login counter and lockout.
+ */
+export const updateLastLoginService = async (
+    userId: string,
+    provider: "clerk" | "local" = "local"
+): Promise<void> => {
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+        await tx
+            .update(users)
+            .set({
+                lastLoginAt: now,
+                updatedAt: now,
+            })
+            .where(eq(users.id, userId));
+
+        await tx
+            .update(userAuthIdentities)
+            .set({
+                lastUsedAt: now,
+                ...(provider === "local"
+                    ? {
+                        failedLoginAttempts: 0,
+                        lockedUntil: null,
+                    }
+                    : {}),
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    eq(userAuthIdentities.userId, userId),
+                    eq(userAuthIdentities.provider, provider)
+                )
+            );
+    });
+};
+
+// ============================================================================
+// MAINTENANCE
+// ============================================================================
+
+/**
+ * Deletes expired or long-consumed authentication tokens.
+ *
+ * Tokens consumed or expired more than 24 hours ago are eligible for deletion.
+ */
+export const purgeExpiredAuthTokensService = async (): Promise<number> => {
+    const cutoff = new Date(Date.now() - DAY_MS);
+
+    const deleted = await db
+        .delete(authTokens)
+        .where(
+            or(
+                lt(authTokens.expiresAt, cutoff),
+                lt(authTokens.consumedAt, cutoff)
+            )
+        )
+        .returning({
+            id: authTokens.id,
+        });
+
+    return deleted.length;
+};

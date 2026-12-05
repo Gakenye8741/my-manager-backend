@@ -1,59 +1,329 @@
-### ==========================================================
-### TICKETSTREAM AUTHENTICATION API REQUESTS
-### ==========================================================
 
-# @baseUrl = http://localhost:5000/api/auth
-@baseUrl=https://ticket-api.gakenye-ndiritu.co.ke/api/auth
-@adminEmail =  codewithgakenye@gmail.com
-@organizerEmail = programminggakenye@gmail.com
-@organizer1Email = ndiritugakenye@gmail.com
-@userEmail = brayogakenye04@gmail.com
+# ============================================================================
+# GNH COMMAND — AUTHENTICATION & LOGIN CHALLENGE API TESTS
+# Personal Life, Finance & Engineering Command Center
+# ============================================================================
+#
+# BASE URL: http://localhost:5000/api/auth
+#
+# TESTING ORDER:
+# 1. Register owner
+# 2. Verify email
+# 3. Login from default device
+# 4. Register device push token
+# 5. Test login challenge operations
+# 6. Test refresh, password reset and logout
+#
+# VS CODE EXTENSION: REST Client
+# ============================================================================
 
-### 1. Register User
+
+# ============================================================================
+# 0. ENVIRONMENT & SHARED VARIABLES
+# ============================================================================
+
+@baseUrl = http://localhost:5000/api/auth
+
+@email = codewithgakenye@gmail.com
+@password = Gakenye123#
+@fullName = Gakenye Ndiritu
+
+@otp = REPLACE_WITH_OTP
+@resetToken = REPLACE_WITH_PASSWORD_RESET_TOKEN
+
+@clerkToken = REPLACE_WITH_CLERK_SESSION_TOKEN
+
+@accessToken = REPLACE_WITH_ACCESS_TOKEN
+@refreshToken = REPLACE_WITH_REFRESH_TOKEN
+
+@userId = dfa6bb2f-6d53-4e9e-9a4d-637b1f130cfd
+@deviceId = gnh-mobile-device-002
+@challengeId = 1fbcb054-7377-46c6-8211-898f0d07647b
+
+@expoPushToken = REPLACE_WITH_EXPO_PUSH_TOKEN
+
+
+# ============================================================================
+# SECTION 1 — ACCOUNT REGISTRATION
+# ============================================================================
+
+
+### 1.1 REGISTER OWNER
+
 POST {{baseUrl}}/register
 Content-Type: application/json
 
 {
-  "firstName": "Organizer2",
-  "lastName": "Gakenye",
-  "email": "{{organizer1Email}}",
-  "password": "Gakenye123#",
-  "contactPhone": "+254112310757",
-  "address": "Nyeri, Kenya",
-  "role": "organizer"
+    "fullName": "{{fullName}}",
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "timezone": "Africa/Nairobi",
+    "preferredCurrency": "KES"
 }
 
-### 2. Verify Email (OTP)
+
+# ============================================================================
+# SECTION 2 — EMAIL VERIFICATION
+# ============================================================================
+
+
+### 2.1 VERIFY EMAIL ADDRESS
+
 PUT {{baseUrl}}/verify-email
 Content-Type: application/json
 
 {
-  "email": "{{adminEmail}}",
-  "otp": "786745"
+    "email": "{{email}}",
+    "otp": "486620"
 }
 
 
-### 3. Login User
+# ============================================================================
+# SECTION 3 — AUTHENTICATION
+# ============================================================================
+
+
+### 3.1 LOGIN — WEB / DEFAULT DEVICE
+
 POST {{baseUrl}}/login
 Content-Type: application/json
 
 {
-  "email": "{{organizerEmail}}",
-  "password": "Gakenye123#"
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "deviceName": "Chrome Desktop",
+    "clientApp": "web",
+    "isDefaultDevice": true
 }
 
-### 4. Request Password Reset
+
+### 3.2 LOGIN — MOBILE / SECONDARY DEVICE
+
+POST {{baseUrl}}/login
+Content-Type: application/json
+
+{
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "deviceId": "ANDROID125524",
+    "deviceName": "Android Mobile",
+    "clientApp": "mobile",
+    "isDefaultDevice": false
+}
+
+
+###
+POST http://localhost:5000/api/auth/login
+Content-Type: application/json
+
+{
+    "email": "codewithgakenye@gmail.com",
+    "password": "Gakenye123#",
+    "deviceId": "gnh-mobile-device-001",
+    "deviceName": "Android Mobile",
+    "clientApp": "mobile",
+    "isDefaultDevice": false
+}
+
+
+### 3.3 CLERK SYNC — GOOGLE / MICROSOFT / APPLE
+
+POST {{baseUrl}}/clerk-sync
+Authorization: Bearer {{clerkToken}}
+Content-Type: application/json
+
+{
+    "deviceId": "gnh-clerk-device-001",
+    "deviceName": "Clerk Desktop",
+    "clientApp": "web",
+    "isDefaultDevice": true
+}
+
+
+# ============================================================================
+# SECTION 4 — LOGIN CHALLENGE
+# Trusted-device approval and OTP verification
+# ============================================================================
+
+
+### 4.1 GET LOGIN CHALLENGE STATUS
+
+GET {{baseUrl}}/login-challenges/{{challengeId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 4.2 APPROVE LOGIN REQUEST
+
+POST {{baseUrl}}/login-challenges/{{challengeId}}/approve
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### 4.3 DENY LOGIN REQUEST
+
+POST {{baseUrl}}/login-challenges/{{challengeId}}/deny
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### 4.4 VERIFY LOGIN OTP
+
+POST {{baseUrl}}/login-challenges/verify-otp
+Content-Type: application/json
+
+{
+    "challengeId": "{{challengeId}}",
+    "otp": "850910",
+    "userId": "0e43f49c-356e-4e86-a8ca-52c5b0830b81",
+    "targetDeviceId": "ANDROID125524"
+}
+
+
+# ============================================================================
+# SECTION 5 — DEVICE PUSH TOKEN MANAGEMENT
+# ============================================================================
+
+
+### 5.1 REGISTER ANDROID DEVICE PUSH TOKEN
+
+POST {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "deviceId": "{{deviceId}}",
+    "platform": "android",
+    "expoPushToken": "{{expoPushToken}}"
+}
+
+
+### 5.2 REGISTER IOS DEVICE PUSH TOKEN
+
+POST {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "deviceId": "gnh-ios-device-001",
+    "platform": "ios",
+    "expoPushToken": "{{expoPushToken}}"
+}
+
+
+### 5.3 REGISTER WEB PUSH TOKEN
+
+POST {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "deviceId": "gnh-web-device-001",
+    "platform": "web",
+    "expoPushToken": "{{expoPushToken}}"
+}
+
+
+### 5.4 LIST ALL ACTIVE DEVICE PUSH TOKENS
+
+GET {{baseUrl}}/login-challenges/push-tokens
+Authorization: Bearer {{accessToken}}
+
+
+### 5.5 FILTER PUSH TOKENS BY DEVICE
+
+GET {{baseUrl}}/login-challenges/push-tokens?deviceId={{deviceId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 5.6 DEACTIVATE DEVICE PUSH TOKEN
+
+PATCH {{baseUrl}}/login-challenges/push-tokens/deactivate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "deviceId": "{{deviceId}}"
+}
+
+
+# ============================================================================
+# SECTION 6 — SESSION MANAGEMENT
+# ============================================================================
+
+
+### 6.1 REFRESH SESSION — WEB
+
+# Uses the refresh_token HTTP-only cookie.
+POST {{baseUrl}}/refresh
+Content-Type: application/json
+
+{}
+
+
+### 6.2 REFRESH SESSION — MOBILE
+
+POST {{baseUrl}}/refresh
+Content-Type: application/json
+
+{
+    "refreshToken": "{{refreshToken}}"
+}
+
+
+# ============================================================================
+# SECTION 7 — PASSWORD MANAGEMENT
+# ============================================================================
+
+
+### 7.1 REQUEST PASSWORD RESET
+
 POST {{baseUrl}}/password-reset
 Content-Type: application/json
 
 {
-  "email": "programminggakenye@gmail.com"
+    "email": "{{email}}"
 }
 
-### 5. Update Password via Token (Matches router path /reset-password/:token)
-PUT {{baseUrl}}/reset-password/eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOjg2MDczOTEyMywiZGlnaXRhbElkIjo4NjA3MzkxMjMsImVtYWlsIjoiY29kZXdpdGhnYWtlbnllQGdtYWlsLmNvbSIsInJvbGUiOiJ1c2VyIiwiZmlyc3ROYW1lIjoiUHJvZ3JhbW1lciIsImlhdCI6MTc4OTY0NjE0MCwiZXhwIjoxNzk0ODMwMTQwfQ.g8iwfyaHtrA4dBUPRZ_MUHgqzOt1g6l-45vFrHytSo0
+
+### 7.2 RESET PASSWORD
+
+PUT {{baseUrl}}/reset-password/{{resetToken}}
 Content-Type: application/json
 
 {
-  "newPassword": "NewSecurePassword456!"
+    "newPassword": "NewStrongPassword123!"
 }
+
+
+# ============================================================================
+# SECTION 8 — LOGOUT
+# ============================================================================
+
+
+### 8.1 LOGOUT — WEB
+
+# Uses the refresh_token HTTP-only cookie.
+POST {{baseUrl}}/logout
+Content-Type: application/json
+
+{}
+
+
+### 8.2 LOGOUT — MOBILE
+
+POST {{baseUrl}}/logout
+Content-Type: application/json
+
+{
+    "refreshToken": "{{refreshToken}}"
+}
+
+
+# ============================================================================
+# END OF AUTHENTICATION API TESTS
+# GNH COMMAND — BUILT FOR CONTROL, SECURITY & CLARITY
+# ============================================================================
