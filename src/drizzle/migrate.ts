@@ -15,19 +15,21 @@
 // migration().catch(console.error);
 
 // Getting imports
+// src/drizzle/migrate.ts
 import "dotenv/config";
-import { migrate } from "drizzle-orm/neon-http/migrator";
-import db from "./db";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import db, { pool } from "./db";
 
-// Run Migrations
 async function migration() {
     console.log("------Migration Started------");
-    await migrate(db, { migrationsFolder: __dirname + "/migrations" });
+    await migrate(db, { migrationsFolder: "./drizzle/migrations" });
     console.log("-------Migration Ended Successfully-------");
+    await pool.end();
     process.exit(0);
 }
 
-migration().catch((err) => {
+migration().catch(async (err) => {
     console.error("Migration Failed:", err);
+    await pool.end().catch(() => {});
     process.exit(1);
 });
