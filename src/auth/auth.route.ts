@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 
 import {
@@ -18,7 +17,10 @@ export const authRouter = Router();
 // REGISTRATION
 // ==========================================
 
-// Register the initial owner account
+// Register a new user.
+//   - First registrant  -> owner (auto-detected server-side)
+//   - Subsequent ones   -> member (default)
+// The database enforces a single-owner invariant.
 authRouter.post("/register", registerUser);
 
 // ==========================================

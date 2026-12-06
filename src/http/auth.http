@@ -24,7 +24,7 @@
 
 @baseUrl = http://localhost:5000/api/auth
 
-@email = codewithgakenye@gmail.com
+@email = codeme8741@gmail.com
 @password = Gakenye123#
 @fullName = Gakenye Ndiritu
 
@@ -58,7 +58,8 @@ Content-Type: application/json
     "email": "{{email}}",
     "password": "{{password}}",
     "timezone": "Africa/Nairobi",
-    "preferredCurrency": "KES"
+    "preferredCurrency": "KES",
+    "role":"member"
 }
 
 
@@ -74,7 +75,7 @@ Content-Type: application/json
 
 {
     "email": "{{email}}",
-    "otp": "486620"
+    "otp": "518236"
 }
 
 
@@ -89,11 +90,8 @@ POST {{baseUrl}}/login
 Content-Type: application/json
 
 {
-    "email": "{{email}}",
-    "password": "{{password}}",
-    "deviceName": "Chrome Desktop",
-    "clientApp": "web",
-    "isDefaultDevice": true
+    "email": "codewithgakenye@gmail.com",
+    "password": "{{password}}"
 }
 
 

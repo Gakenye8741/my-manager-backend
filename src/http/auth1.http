@@ -1,0 +1,141 @@
+### GNH Command — Auth endpoints
+### REST Client file (VS Code "REST Client" or JetBrains HTTP Client).
+### Change @baseUrl if your API is hosted elsewhere.
+
+@baseUrl = https://my-manager-backend-ge3e.onrender.com/api/auth
+@email = jane@example.com
+@password = SecurePassword123
+
+###
+### 1. REGISTER
+###
+### The first request after a fresh DB becomes the owner.
+### Every subsequent request becomes a member.
+
+### Register first user (auto-promoted to owner)
+POST {{baseUrl}}/register
+Content-Type: application/json
+
+{
+  "fullName": "Jane Doe",
+  "email": "jane@example.com",
+  "password": "SecurePassword123"
+}
+
+### Register a subsequent user (auto-becomes member)
+POST {{baseUrl}}/register
+Content-Type: application/json
+
+### Register a subsequent user (auto-becomes member)
+POST {{baseUrl}}/register
+Content-Type: application/json
+
+{
+  "fullName": "John Doe",
+  "email": "john@example.com",
+  "password": "SecurePassword456"
+}
+
+### Register with optional profile defaults
+POST {{baseUrl}}/register
+Content-Type: application/json
+
+{
+  "fullName": "Mary Wanjiku",
+  "email": "mary@example.com",
+  "password": "SecurePassword789",
+  "timezone": "Africa/Nairobi",
+  "preferredCurrency": "KES"
+}
+
+###
+### 2. EMAIL VERIFICATION
+###
+### The 6-digit OTP is emailed on registration.
+### Copy it from your inbox and paste below.
+
+PUT {{baseUrl}}/verify-email
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "otp": "123456"
+}
+
+###
+### 3. LOGIN
+###
+
+### Login (works for owner, admin, and member alike)
+POST {{baseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "programminggakenye@gmail.com",
+  "password": "Gakenye123#"
+}
+
+### Login from mobile (returns tokens in body)
+POST {{baseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "deviceId": "mobile-device-uuid-here",
+  "deviceName": "Pixel 8",
+  "clientApp": "mobile"
+}
+
+###
+### 4. SESSION MANAGEMENT
+###
+
+### Refresh session (web uses cookies)
+POST {{baseUrl}}/refresh
+Content-Type: application/json
+
+### Refresh session (mobile passes token in body)
+POST {{baseUrl}}/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "PASTE_REFRESH_TOKEN_HERE"
+}
+
+### Logout
+POST {{baseUrl}}/logout
+Content-Type: application/json
+
+###
+### 5. PASSWORD RECOVERY
+###
+
+### Request password reset email
+POST {{baseUrl}}/password-reset
+Content-Type: application/json
+
+{
+  "email": "{{email}}"
+}
+
+### Complete password reset (token from emailed link)
+PUT {{baseUrl}}/reset-password/PASTE_RESET_TOKEN_HERE
+Content-Type: application/json
+
+{
+  "newPassword": "NewSecurePassword123"
+}
+
+###
+### 6. CLERK SYNC (Google / Microsoft / Apple)
+###
+
+### Requires a Clerk session cookie from the frontend
+POST {{baseUrl}}/clerk-sync
+Content-Type: application/json
+
+{
+  "deviceName": "Chrome on macOS",
+  "clientApp": "web"
+}

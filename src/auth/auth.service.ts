@@ -1,4 +1,3 @@
-
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
     and,
@@ -35,6 +34,9 @@ export const EMAIL_CODE_TTL_MINUTES = 15;
 export const EMAIL_CODE_MAX_ATTEMPTS = 5;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const VALID_ROLES = ["owner", "admin", "member"] as const;
+type TValidRole = (typeof VALID_ROLES)[number];
 
 // ============================================================================
 // ERRORS
@@ -79,6 +81,10 @@ export class AuthServiceError extends Error {
 
 const normalizeEmail = (email: string): string =>
     email.trim().toLowerCase();
+
+const isValidRole = (role: unknown): role is TValidRole =>
+    typeof role === "string" &&
+    (VALID_ROLES as readonly string[]).includes(role);
 
 /**
  * Retrieves PostgreSQL errors, including errors wrapped by Drizzle.
@@ -201,7 +207,12 @@ export interface RegisterUserOptions {
  * Creates a user, their authentication identities and default settings
  * in one database transaction.
  *
- * The database remains responsible for enforcing the single-owner rule.
+ * The database enforces the single-owner rule via the "single_owner"
+ * partial unique index. As a defence-in-depth measure, this service also
+ * checks before inserting so that even a broken/missing constraint can
+ * never produce a second owner.
+ *
+ * Roles supported: "owner" (at most one), "admin", "member".
  */
 export const registerUserService = async (
     user: TInsertUser,
@@ -230,6 +241,37 @@ export const registerUserService = async (
         );
     }
 
+    // Validate the requested role. If none was supplied, fall back to "member".
+    // The controller normally supplies this explicitly.
+    const role: TValidRole = isValidRole(user.role)
+        ? user.role
+        : "member";
+
+    if (user.role !== undefined && !isValidRole(user.role)) {
+        throw new AuthServiceError(
+            `Invalid role: ${String(user.role)}`,
+            "REGISTRATION_FAILED",
+            400
+        );
+    }
+
+    // Defensive: refuse to create a second owner even if the DB constraint
+    // is missing, disabled, or was migrated incorrectly.
+    if (role === "owner") {
+        const existingOwner = await db.query.users.findFirst({
+            where: eq(users.role, "owner"),
+            columns: { id: true },
+        });
+
+        if (existingOwner) {
+            throw new AuthServiceError(
+                "An owner account already exists",
+                "OWNER_EXISTS",
+                409
+            );
+        }
+    }
+
     try {
         return await db.transaction(async (tx) => {
             const [created] = await tx
@@ -237,6 +279,7 @@ export const registerUserService = async (
                 .values({
                     ...user,
                     email,
+                    role,
                 })
                 .returning();
 
@@ -294,6 +337,10 @@ export const registerUserService = async (
 
         if (pg.code === "23505") {
             const constraint = pg.constraint ?? "";
+
+            console.error(
+                `[REGISTER CONSTRAINT VIOLATION] constraint="${constraint}"`
+            );
 
             if (constraint.includes("single_owner")) {
                 throw new AuthServiceError(

@@ -39,7 +39,6 @@ import {
     rotateRefreshTokenService,
     revokeRefreshTokenService,
     revokeSessionService,
-    listActiveSessionsService,
 } from "./sessions.service";
 
 import {
@@ -60,10 +59,7 @@ import {
     sendNotificationEmail,
 } from "../middleware/googleMailer";
 
-// CHANGED: added expireLoginChallengeService and consumeApprovedLoginChallengeService
 import {
-    createLoginChallengeService,
-    expireLoginChallengeService,
     consumeApprovedLoginChallengeService,
 } from "./login-challenge.service";
 
@@ -88,13 +84,6 @@ const PASSWORD_RESET_TTL_MS =
 
 const BCRYPT_SALT_ROUNDS = 10;
 
-/**
- * NEW: Set to true once Expo push delivery is implemented.
- * Until then, the OTP is ALWAYS emailed, even if a push token exists,
- * otherwise the user would receive nothing.
- */
-const PUSH_DELIVERY_ENABLED = false;
-
 const baseCookieOptions = {
     httpOnly: true,
     secure: isProd,
@@ -113,9 +102,6 @@ const frontendBaseUrl = (): string =>
 // SHARED HELPERS
 // ============================================================================
 
-/**
- * Escapes user-provided values before inserting them into HTML emails.
- */
 const escapeHtml = (value: string): string =>
     value.replace(/[&<>"']/g, (character) => {
         const entities: Record<string, string> = {
@@ -129,9 +115,6 @@ const escapeHtml = (value: string): string =>
         return entities[character];
     });
 
-/**
- * Only exposes safe user information to clients.
- */
 const publicUser = (user: TSelectUser) => ({
     id: user.id,
     fullName: user.fullName,
@@ -145,9 +128,6 @@ const publicUser = (user: TSelectUser) => ({
     lastLoginAt: user.lastLoginAt,
 });
 
-/**
- * Standard service/controller error handler.
- */
 const respondWithError = (
     res: Response,
     tag: string,
@@ -175,9 +155,6 @@ const respondWithError = (
     });
 };
 
-/**
- * Ensures JWT configuration exists before signing.
- */
 const getJwtSecret = (): string => {
     const secret = process.env.JWT_SECRET;
 
@@ -192,9 +169,6 @@ const getJwtSecret = (): string => {
     return secret;
 };
 
-/**
- * Creates a short-lived access token.
- */
 const signAccessToken = (
     user: TSelectUser,
     sessionId: string
@@ -214,9 +188,6 @@ const signAccessToken = (
     );
 };
 
-/**
- * Sets authentication cookies.
- */
 const setAuthCookies = (
     res: Response,
     accessToken: string,
@@ -238,9 +209,6 @@ const setAuthCookies = (
     });
 };
 
-/**
- * Clears authentication cookies.
- */
 const clearAuthCookies = (res: Response): void => {
     res.clearCookie(ACCESS_COOKIE, baseCookieOptions);
 
@@ -250,12 +218,6 @@ const clearAuthCookies = (res: Response): void => {
     });
 };
 
-/**
- * Extracts only recognized device properties.
- *
- * This prevents login fields such as email and password from causing
- * deviceInfoValidator's strict validation to fail.
- */
 const extractDeviceInfo = (
     body: unknown
 ): TDeviceInfo => {
@@ -289,9 +251,6 @@ const extractDeviceInfo = (
     return parsed.success ? parsed.data : {};
 };
 
-/**
- * Normalizes request metadata.
- */
 const getRequestMetadata = (req: Request) => ({
     ipAddress: req.ip ?? null,
     userAgent:
@@ -301,110 +260,9 @@ const getRequestMetadata = (req: Request) => ({
 });
 
 // ============================================================================
-// NEW: LOGIN OTP EMAIL
-// ============================================================================
-
-/**
- * Emails the login OTP to the user's registered email address.
- * Returns true if the email was sent, false otherwise.
- */
-const sendLoginOtpEmail = async (
-    user: TSelectUser,
-    otpCode: string,
-    deviceName: string | null,
-    ipAddress: string | null
-): Promise<boolean> => {
-    const safeName = escapeHtml(user.fullName);
-    const safeDevice = escapeHtml(deviceName ?? "Unknown device");
-    const safeIp = escapeHtml(ipAddress ?? "Unknown");
-
-    const subject = "Your GNH Command Login Code";
-
-    const message = `
-Hello ${user.fullName},
-
-A sign-in was attempted on a new device.
-
-Device: ${deviceName ?? "Unknown device"}
-IP address: ${ipAddress ?? "Unknown"}
-
-Your login code is:
-
-${otpCode}
-
-This code is valid for 5 minutes.
-
-If this was not you, do not share this code and change your password immediately.
-
-GNH Command
-© ${new Date().getFullYear()} Gakenye Ndiritu.
-    `.trim();
-
-    const html = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Your GNH Command Login Code</title>
-</head>
-<body style="margin:0;padding:30px 15px;background:#f4f5f7;font-family:Arial,sans-serif;color:#14171a;">
-    <div style="max-width:600px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;">
-        <div style="padding:30px 24px;text-align:center;background:#0B0B0B;">
-            <h1 style="margin:0;font-size:28px;color:#fff;">GNH <span style="color:#C9A24D;">Command</span></h1>
-            <p style="color:#d1d5db;font-size:13px;">Security &amp; Account Protection</p>
-        </div>
-        <div style="padding:32px 28px;">
-            <p>Hello <strong>${safeName}</strong>,</p>
-            <h2>New device sign-in</h2>
-            <p style="color:#5b6472;line-height:1.7;">Use the code below to approve a sign-in from a new device.</p>
-            <p style="color:#5b6472;font-size:13px;">Device: <strong>${safeDevice}</strong><br />IP address: <strong>${safeIp}</strong></p>
-            <div style="margin:28px 0;padding:22px;text-align:center;background:#fafafa;border:1px dashed #C9A24D;border-radius:10px;">
-                <p style="color:#6b7280;font-size:12px;text-transform:uppercase;">Your login code</p>
-                <div style="font-size:34px;font-weight:700;letter-spacing:9px;">${otpCode}</div>
-            </div>
-            <p style="color:#5b6472;line-height:1.7;">This code expires in <strong>5 minutes</strong>.</p>
-            <p style="color:#5b6472;line-height:1.7;">If this wasn't you, do not share this code and change your password immediately.</p>
-            <hr style="border:0;border-top:1px solid #eceff1;margin:28px 0;" />
-            <p style="color:#9ca3af;font-size:12px;text-align:center;">GNH Command · Gakenye Ndiritu<br />© ${new Date().getFullYear()} All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
-    `;
-
-    try {
-        return await sendNotificationEmail(
-            user.email,
-            subject,
-            user.fullName,
-            message,
-            html
-        );
-    } catch (error) {
-        console.error("[LOGIN OTP EMAIL ERROR]", error);
-        return false;
-    }
-};
-
-// ============================================================================
 // SESSION CREATION
 // ============================================================================
 
-/**
- * Shared by local login and Clerk authentication.
- *
- * Flow:
- * 1. Resolve device information.
- * 2. Create a session.
- * 3. Issue a refresh token.
- * 4. Sign an access token.
- * 5. Update login bookkeeping.
- * 6. Set cookies.
- *
- * If token issuance or subsequent setup fails, revoke the newly created
- * session instead of leaving an orphaned live session.
- */
 const startAuthSession = async (
     req: Request,
     res: Response,
@@ -496,11 +354,16 @@ const startAuthSession = async (
 // ============================================================================
 
 /**
- * Creates the initial owner account.
+ * Registers a new user.
  *
- * Registration closes permanently once an owner exists.
+ * The role is auto-detected:
+ *   - If no owner exists yet, the first registrant becomes the owner.
+ *   - Otherwise, the registrant becomes a member.
+ *
+ * The database enforces a single-owner invariant via a partial unique
+ * index (the "single_owner" constraint). Attempts to create a second
+ * owner throw OWNER_EXISTS from the service.
  */
-
 export const registerUser: RequestHandler = async (
     req,
     res
@@ -522,16 +385,20 @@ export const registerUser: RequestHandler = async (
         const userInput = parsed.data;
 
         // =====================================================
-        // 1. CHECK REGISTRATION ELIGIBILITY
+        // 1. DETERMINE ROLE
         // =====================================================
 
-        if (await isOwnerRegisteredService()) {
-            res.status(403).json({
-                error: "Registration is closed. This system already has an owner.",
-            });
+        // First registrant -> owner (system invariant).
+        // Subsequent registrants -> member (default).
+        // Admin promotion happens via updateAdminUserSchema.
+        const ownerExists = await isOwnerRegisteredService();
+        const role: "owner" | "member" = ownerExists
+            ? "member"
+            : "owner";
 
-            return;
-        }
+        // =====================================================
+        // 2. PREVENT DUPLICATE EMAIL
+        // =====================================================
 
         const existingUser = await getUserByEmailService(
             userInput.email
@@ -546,7 +413,7 @@ export const registerUser: RequestHandler = async (
         }
 
         // =====================================================
-        // 2. CREATE USER
+        // 3. CREATE USER
         // =====================================================
 
         const hashedPassword = await bcrypt.hash(
@@ -561,7 +428,7 @@ export const registerUser: RequestHandler = async (
             {
                 fullName: userInput.fullName,
                 email: userInput.email,
-                role: "owner",
+                role,
                 timezone: userInput.timezone,
                 preferredCurrency: userInput.preferredCurrency,
             },
@@ -572,11 +439,8 @@ export const registerUser: RequestHandler = async (
         );
 
         // =====================================================
-        // 3. REGISTER FIRST DEVICE AS DEFAULT DEVICE
+        // 4. REGISTER FIRST DEVICE
         // =====================================================
-
-        // Device information is extracted separately because
-        // registerUserValidator is intentionally strict.
 
         const device = extractDeviceInfo(req.body);
 
@@ -593,14 +457,11 @@ export const registerUser: RequestHandler = async (
 
         const metadata = getRequestMetadata(req);
 
-        // Preserve the device identity for subsequent login.
         res.cookie(DEVICE_COOKIE, deviceId, {
             ...baseCookieOptions,
             maxAge: DEVICE_COOKIE_MAX_AGE_MS,
         });
 
-        // The first registered device is trusted automatically.
-        // Do not trust isDefaultDevice from the client.
         const defaultSession = await createSessionService({
             userId: newUser.id,
             deviceId,
@@ -612,7 +473,7 @@ export const registerUser: RequestHandler = async (
         });
 
         // =====================================================
-        // 4. SEND EMAIL VERIFICATION
+        // 5. SEND EMAIL VERIFICATION
         // =====================================================
 
         await saveEmailVerificationCodeService(
@@ -698,7 +559,7 @@ GNH Command
         }
 
         // =====================================================
-        // 5. RETURN REGISTRATION RESULT
+        // 6. RETURN REGISTRATION RESULT
         // =====================================================
 
         res.status(201).json({
@@ -724,11 +585,9 @@ GNH Command
     }
 };
 
-
 // ============================================================================
 // LOGIN
 // ============================================================================
-
 
 export const loginUser: RequestHandler = async (
     req,
@@ -785,6 +644,8 @@ export const loginUser: RequestHandler = async (
             return;
         }
 
+        // Only the EMAIL verification from registration is enforced here.
+        // New-device OTP challenge has been removed.
         if (!identity.emailVerifiedAt) {
             res.status(403).json({
                 error: "Please verify your email.",
@@ -858,127 +719,32 @@ export const loginUser: RequestHandler = async (
             clientApp: clientApp ?? "web",
         };
 
-        // Keep the device identifier stable between requests.
         res.cookie(DEVICE_COOKIE, deviceId, {
             ...baseCookieOptions,
             maxAge: DEVICE_COOKIE_MAX_AGE_MS,
         });
 
-        const metadata = getRequestMetadata(req);
-
         // =====================================================
-        // 4. IDENTIFY THE TRUSTED DEFAULT DEVICE
+        // 4. START A NORMAL AUTHENTICATED SESSION
         // =====================================================
 
-        // Never trust isDefaultDevice supplied by the client.
-        // Read the actual registered sessions from the database.
-
-        const activeSessions =
-            await listActiveSessionsService(user.id);
-
-        const trustedDefaultSession =
-            activeSessions.find(
-                (session) => session.isDefaultDevice
-            );
-
-        // =====================================================
-        // 5. TRUSTED DEVICE -> NORMAL LOGIN
-        // =====================================================
-
-        if (
-            trustedDefaultSession &&
-            trustedDefaultSession.deviceId === deviceId
-        ) {
-            const { tokens } = await startAuthSession(
-                req,
-                res,
-                user,
-                "local",
-                {
-                    ...resolvedDevice,
-                    deviceName: resolvedDevice.deviceName ?? undefined,
-                    isDefaultDevice: true,
-                }
-            );
-
-            res.status(200).json({
-                ...publicUser(user),
-                ...tokens,
-                requiresVerification: false,
-                message: "Login successful",
-            });
-
-            return;
-        }
-
-        // =====================================================
-        // 6. NEW DEVICE (OR NO DEFAULT DEVICE) -> CREATE CHALLENGE
-        // =====================================================
-
-        const created = await createLoginChallengeService({
-            userId: user.id,
-            targetDeviceId: deviceId,
-            targetDeviceName: deviceName ?? null,
-            targetApp: clientApp ?? "web",
-            ipAddress: metadata.ipAddress,
-        });
-
-        // =====================================================
-        // 7. DELIVER THE OTP
-        // =====================================================
-
-        const pushWillBeUsed =
-            PUSH_DELIVERY_ENABLED &&
-            created.notifiedSession !== null &&
-            created.pushTokens.length > 0;
-
-        let deliveryMethod: "push" | "email" = "email";
-
-        if (pushWillBeUsed) {
-            deliveryMethod = "push";
-            // TODO: send Expo push to created.pushTokens, then call
-            // markLoginChallengeNotifiedService(created.challenge.id, user.id)
-        } else {
-            const sent = await sendLoginOtpEmail(
-                user,
-                created.otpCode,
-                deviceName ?? null,
-                metadata.ipAddress
-            );
-
-            if (!sent) {
-                // Don't leave a live challenge the user can never complete.
-                await expireLoginChallengeService(
-                    created.challenge.id,
-                    user.id
-                );
-
-                res.status(503).json({
-                    error: "We could not send your login code. Please try again.",
-                });
-
-                return;
+        const { tokens } = await startAuthSession(
+            req,
+            res,
+            user,
+            "local",
+            {
+                ...resolvedDevice,
+                deviceName: resolvedDevice.deviceName ?? undefined,
+                isDefaultDevice: false,
             }
-        }
+        );
 
-        // Never include created.otpCode in the response.
-        res.status(202).json({
-            success: true,
-            requiresVerification: true,
-            deliveryMethod,
-            message:
-                deliveryMethod === "email"
-                    ? "A login code has been sent to your registered email."
-                    : "Login approval is required from your trusted device.",
-            userId: user.id,   // needed by the client for verify-otp
-            deviceId,          // needed by the client for verify-otp
-            challenge: {
-                id: created.challenge.id,
-                status: created.challenge.status,
-                expiresAt: created.challenge.expiresAt,
-                targetDeviceName: created.challenge.targetDeviceName,
-                targetApp: created.challenge.targetApp,
-            },
+        res.status(200).json({
+            ...publicUser(user),
+            ...tokens,
+            requiresVerification: false,
+            message: "Login successful",
         });
 
         return;
@@ -993,19 +759,9 @@ export const loginUser: RequestHandler = async (
 };
 
 // ============================================================================
-// NEW: COMPLETE LOGIN AFTER OTP VERIFICATION
+// COMPLETE LOGIN AFTER OTP VERIFICATION (unused by current frontend)
 // ============================================================================
 
-/**
- * POST /api/auth/login-challenges/:challengeId/complete
- *
- * Called by the new device AFTER verify-otp succeeds.
- * Consumes the approved challenge and creates the session + tokens.
- *
- * Required headers:
- * - x-login-user-id
- * - x-device-id (or the device_id cookie)
- */
 export const completeLoginChallenge: RequestHandler = async (
     req,
     res
@@ -1080,12 +836,6 @@ export const completeLoginChallenge: RequestHandler = async (
 // CLERK SYNC
 // ============================================================================
 
-/**
- * Synchronizes an authenticated Clerk identity with GNH Command.
- *
- * Clerk verifies the external identity.
- * GNH creates and manages its own local sessions and refresh tokens.
- */
 export const clerkSync: RequestHandler = async (
     req,
     res
@@ -1237,14 +987,6 @@ export const clerkSync: RequestHandler = async (
 // REFRESH SESSION
 // ============================================================================
 
-/**
- * Exchanges a refresh token for a new access token and refresh token.
- *
- * Web: refresh token comes from the HTTP-only cookie.
- * Mobile: refresh token comes from the request body.
- *
- * Refresh token rotation and reuse detection are handled by session.service.
- */
 export const refreshSession: RequestHandler = async (
     req,
     res
@@ -1361,11 +1103,6 @@ export const refreshSession: RequestHandler = async (
 // LOGOUT
 // ============================================================================
 
-/**
- * Revokes the current device session.
- *
- * Safe to call when the client has already lost its refresh token.
- */
 export const logoutUser: RequestHandler = async (
     req,
     res
@@ -1413,11 +1150,6 @@ export const logoutUser: RequestHandler = async (
 // PASSWORD RESET REQUEST
 // ============================================================================
 
-/**
- * Requests a password-reset email.
- *
- * The response is intentionally generic to prevent email enumeration.
- */
 export const passwordReset: RequestHandler = async (
     req,
     res
@@ -1544,8 +1276,6 @@ GNH Command
             );
         }
 
-        // The response is the same whether the account exists or not,
-        // and whether the email provider succeeds or fails.
         res.status(200).json({
             message: genericMessage,
         });
@@ -1563,11 +1293,6 @@ GNH Command
 // UPDATE PASSWORD
 // ============================================================================
 
-/**
- * Completes password reset.
- *
- * The reset token is checked and consumed atomically by the auth service.
- */
 export const updatePassword: RequestHandler = async (
     req,
     res
@@ -1627,12 +1352,6 @@ export const updatePassword: RequestHandler = async (
 // EMAIL VERIFICATION
 // ============================================================================
 
-/**
- * Verifies the six-digit email confirmation code.
- *
- * Verification is handled transactionally by auth.service.
- * Confirmation email delivery is best-effort.
- */
 export const emailVerfication: RequestHandler = async (
     req,
     res

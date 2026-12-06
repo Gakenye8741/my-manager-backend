@@ -1,4 +1,3 @@
-
 import { z } from "zod";
 
 // ============================================================================
@@ -93,6 +92,17 @@ export const registerUserValidator = z
         email: emailField,
 
         password: passwordField,
+
+        // Optional explicit member role.
+        //
+        // The server auto-detects the role of every registrant:
+        //   - First registrant  -> "owner" (enforced by the DB)
+        //   - Subsequent ones   -> "member" (default)
+        //
+        // Only "member" is accepted here to prevent privilege escalation
+        // through the public register endpoint. Admin promotion is handled
+        // by the admin update flow (updateAdminUserSchema).
+        role: z.enum(["member"]).optional(),
 
         // Database defaults: Africa/Nairobi and KES.
         timezone: timezoneField.optional(),
