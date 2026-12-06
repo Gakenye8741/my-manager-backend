@@ -1,0 +1,140 @@
+### GNH Command — Priority & Freeze Manager
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — it captures the auth_token cookie.
+### All requests below are automatically authenticated.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/priority
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. PICK MY 3 — read view
+###
+### Returns the 3 pick slots, whether they're all done, and a hidden
+### summary showing how many tasks are suppressed by the filter.
+
+GET {{baseUrl}}/picks
+
+### Peek at the hidden tasks (frontend can show a "reveal" button)
+GET {{baseUrl}}/picks?reveal=true
+
+### Load a specific date
+GET {{baseUrl}}/picks?date=2026-12-05
+
+
+###
+### 2. PICK MY 3 — candidate pool
+###
+### Tasks eligible to become a pick today.
+### Excludes: already-picked, done, rolled-over, and frozen-project tasks.
+
+GET {{baseUrl}}/picks/candidates
+
+### Filter to day-shift only
+GET {{baseUrl}}/picks/candidates?shift=day
+
+### Include tasks from frozen projects (usually you don't want this)
+GET {{baseUrl}}/picks/candidates?includeFrozen=true
+
+
+###
+### 3. PICK MY 3 — pick / unpick
+###
+### POST auto-assigns the next free slot (1 → 2 → 3) if `order` is omitted.
+### Returns the updated task with the assigned slot.
+
+POST {{baseUrl}}/picks/3ecb2088-fa1f-4b25-b1dd-48a32b79c563
+Content-Type: application/json
+
+{}
+
+### Assign to a specific slot (swap with any current occupant)
+POST {{baseUrl}}/picks/PASTE_TASK_ID_HERE
+Content-Type: application/json
+
+{
+  "order": 2
+}
+
+### Unpick — clears the rule-of-three slot
+DELETE {{baseUrl}}/picks/PASTE_TASK_ID_HERE
+
+
+###
+### 4. PROJECT FREEZE — list
+###
+
+### Currently frozen projects (with daysRemaining)
+GET {{baseUrl}}/freezes
+
+### Include expired freezes (frozenUntil in the past)
+GET {{baseUrl}}/freezes?includeExpired=true
+
+### Projects available to freeze (status = 'active')
+GET {{baseUrl}}/freezes/available
+
+
+###
+### 5. PROJECT FREEZE — freeze / extend / unfreeze
+###
+
+### Freeze for 7 days
+POST {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE
+Content-Type: application/json
+
+{
+  "days": 7,
+  "reason": "Client paused work — waiting on new scope"
+}
+
+### Freeze for 14 days (typical 2-week pause)
+POST {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE
+Content-Type: application/json
+
+{
+  "days": 14
+}
+
+### Freeze until a specific date
+POST {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE
+Content-Type: application/json
+
+{
+  "until": "2026-12-20",
+  "reason": "Holiday break"
+}
+
+### Extend an existing freeze by 5 more days
+PATCH {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE
+Content-Type: application/json
+
+{
+  "days": 5
+}
+
+### Shorten an existing freeze to end on a specific date
+PATCH {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE
+Content-Type: application/json
+
+{
+  "until": "2026-12-12"
+}
+
+### Unfreeze early
+DELETE {{baseUrl}}/freezes/PASTE_PROJECT_ID_HERE

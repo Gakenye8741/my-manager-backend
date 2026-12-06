@@ -1,4 +1,3 @@
-
 // ============================================================================
 //  GNH COMMAND — API SERVER
 //  Personal Life, Finance & Engineering Command Center
@@ -6,17 +5,17 @@
 //  Stack:  Node.js · Express · TypeScript · Drizzle ORM · Clerk · Pino
 // ============================================================================
 
-import express, { Request, Response, NextFunction } from 'express';
-import dotenv from 'dotenv';
-import cors from 'cors';
-import helmet from 'helmet';
-import compression from 'compression';
-import rateLimit from 'express-rate-limit';
-import cookieParser from 'cookie-parser';
-import pinoHttp from 'pino-http';
-import pino from 'pino';
-import { createServer } from 'node:http';
-import { clerkMiddleware } from '@clerk/express';
+import express, { Request, Response, NextFunction } from "express";
+import dotenv from "dotenv";
+import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
+import rateLimit from "express-rate-limit";
+import cookieParser from "cookie-parser";
+import pinoHttp from "pino-http";
+import pino from "pino";
+import { createServer } from "node:http";
+import { clerkMiddleware } from "@clerk/express";
 
 // ----------------------------------------------------------------------------
 //  Background jobs (enable once the scheduler exists)
@@ -26,10 +25,18 @@ import { clerkMiddleware } from '@clerk/express';
 // ----------------------------------------------------------------------------
 //  Route imports
 // ----------------------------------------------------------------------------
-import { authRouter } from './auth/auth.route';
-import loginChallengeRouter from './auth/login-challenge.routes';
+import { authRouter } from "./auth/auth.route";
+import loginChallengeRouter from "./auth/login-challenge.routes";
 
-import sendTicketEmailRoute from './middleware/emailTicket';
+import sendTicketEmailRoute from "./middleware/emailTicket";
+import routineRouter from "./services/routine/routine.route";
+import priorityRouter from "./services/priority/priority.route";
+import reentryRouter from "./services/reentry/reentry.route";
+import healthRouter from "./services/health/health.route";
+
+// NOTE: `requireAuth` is applied INSIDE each protected router
+// (Pattern B — self-contained). Do not import it here unless a router
+// is mounted without internal auth and you want app-level protection.
 
 dotenv.config();
 
@@ -39,16 +46,16 @@ dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 8080;
-const NODE_ENV = process.env.NODE_ENV || 'development';
-const isProd = NODE_ENV === 'production';
+const NODE_ENV = process.env.NODE_ENV || "development";
+const isProd = NODE_ENV === "production";
 
 const loggerInstance = pino({
-  level: isProd ? 'info' : 'debug',
-  transport: !isProd ? { target: 'pino-pretty' } : undefined,
+  level: isProd ? "info" : "debug",
+  transport: !isProd ? { target: "pino-pretty" } : undefined,
 });
 
 // Trust proxy when running behind Nginx / Cloudflare
-app.set('trust proxy', 1);
+app.set("trust proxy", 1);
 
 // ============================================================================
 //  2. WEBHOOKS (raw body)
@@ -74,28 +81,34 @@ app.use(compression());
 // ---- CORS ------------------------------------------------------------------
 
 const allowedOrigins = [
-  'http://localhost:5173',
-  'https://ticketstream-events.netlify.app',
-  'https://ticketstream.gakenye-ndiritu.co.ke',
-  'https://www.ticketstream.gakenye-ndiritu.co.ke',
-  'https://gakenye-ndiritu.co.ke',
-  'https://www.gakenye-ndiritu.co.ke',
-  ...(process.env.EXTRA_ALLOWED_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean) ?? []),
+  "http://localhost:5173",
+  "https://ticketstream-events.netlify.app",
+  "https://ticketstream.gakenye-ndiritu.co.ke",
+  "https://www.ticketstream.gakenye-ndiritu.co.ke",
+  "https://gakenye-ndiritu.co.ke",
+  "https://www.gakenye-ndiritu.co.ke",
+  ...(process.env.EXTRA_ALLOWED_ORIGINS?.split(",")
+    .map((o) => o.trim())
+    .filter(Boolean) ?? []),
 ];
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin) || NODE_ENV === 'development') {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        NODE_ENV === "development"
+      ) {
         callback(null, true);
       } else {
-        callback(new Error('Blocked by CORS policy: Unauthorized Origin'));
+        callback(new Error("Blocked by CORS policy: Unauthorized Origin"));
       }
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
-  })
+    methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  }),
 );
 
 // ---- Global rate limiter ---------------------------------------------------
@@ -107,17 +120,17 @@ const globalLimiter = rateLimit({
   legacyHeaders: false,
   message: {
     success: false,
-    message: 'Too many requests from this IP, please try again later.',
+    message: "Too many requests from this IP, please try again later.",
   },
 });
 
-app.use('/api/', globalLimiter);
+app.use("/api/", globalLimiter);
 
 // ---- Body & cookie parsing -------------------------------------------------
 
 app.use(cookieParser());
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
 // ---- Auth & logging --------------------------------------------------------
 
@@ -126,17 +139,20 @@ app.use(clerkMiddleware());
 app.use(pinoHttp({ logger: loggerInstance }));
 
 // Optional auth debugging
-if (process.env.DEBUG_AUTH === 'true') {
-  app.use('/api', (req: Request, _res: Response, next: NextFunction) => {
+if (process.env.DEBUG_AUTH === "true") {
+  app.use("/api", (req: Request, _res: Response, next: NextFunction) => {
     (req as any).log.info(
       {
         url: (req as any).originalUrl,
         origin: (req as any).headers.origin,
         hasCookieHeader: !!(req as any).headers.cookie,
-        hasTokenCookie: !!(req as any).cookies?.token,
+        // FIX: login sets `auth_token`, not `token`. Check both for safety.
+        hasTokenCookie: !!(
+          (req as any).cookies?.auth_token || (req as any).cookies?.token
+        ),
         hasAuthHeader: !!(req as any).headers.authorization,
       },
-      'auth debug'
+      "auth debug",
     );
 
     next();
@@ -147,12 +163,12 @@ if (process.env.DEBUG_AUTH === 'true') {
 //  4. HEALTH CHECK & SYSTEM STATUS
 // ============================================================================
 
-app.get('/', (_req: Request, res: Response) => {
+app.get("/", (_req: Request, res: Response) => {
   res.status(200).json({
     success: true,
-    message: '🚀 GNH Command API Operational',
-    architecture: 'Node.js / Express / Drizzle ORM',
-    developer: 'Gakenye Ndiritu',
+    message: "🚀 GNH Command API Operational",
+    architecture: "Node.js / Express / Drizzle ORM",
+    developer: "Gakenye Ndiritu",
     environment: NODE_ENV,
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
@@ -163,11 +179,24 @@ app.get('/', (_req: Request, res: Response) => {
 //  5. API ROUTE REGISTRATION
 // ============================================================================
 
-const apiRoutes = [
-  // ── Tier 1 · Authentication ──────────────────────────────────
-  { path: '/api/auth', router: authRouter },
-  { path: '/api/auth/login-challenges', router: loginChallengeRouter },
+// ---- Protected routers ------------------------------------------------------
+//
+// Each router applies `requireAuth` internally (Pattern B — self-contained).
+// Mounted here before the apiRoutes array for clarity — but order between
+// the two doesn't matter functionally; what matters is that a router is
+// never mounted twice.
 
+app.use("/api/routine", routineRouter);
+
+// ---- Public / mixed routers -------------------------------------------------
+
+const apiRoutes = [
+  // ── Tier 1 · Authentication (public / optional auth) ─────────
+  { path: "/api/auth", router: authRouter },
+  { path: "/api/auth/login-challenges", router: loginChallengeRouter },
+  { path: "/api/priority", router: priorityRouter },
+  { path: "/api/reentry", router: reentryRouter },
+  { path: "/api/health", router: healthRouter },
   // ── Tier 3 · Hubs ─────────────────────────────────────────────
   // { path: '/api/clients',        router: clientsRouter },
   // { path: '/api/projects',       router: projectsRouter },
@@ -203,12 +232,12 @@ const apiRoutes = [
 ];
 
 apiRoutes.forEach(({ path, router }) => {
-  if (typeof router === 'function') {
+  if (typeof router === "function") {
     app.use(path, router);
   } else {
     loggerInstance.warn(
       { path },
-      '⚠️ Route registration skipped: Imported module is not a valid Express router function.'
+      "⚠️ Route registration skipped: Imported module is not a valid Express router function.",
     );
   }
 });
@@ -228,22 +257,20 @@ app.use((req: Request, res: Response, _next: NextFunction) => {
 // Global error handler
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   const isCorsError =
-    typeof err?.message === 'string' &&
-    err.message.startsWith('Blocked by CORS');
+    typeof err?.message === "string" &&
+    err.message.startsWith("Blocked by CORS");
 
-  const status = isCorsError
-    ? 403
-    : err?.status || err?.statusCode || 500;
+  const status = isCorsError ? 403 : err?.status || err?.statusCode || 500;
 
-  (req as any).log?.error({ err }, 'Unhandled error');
+  (req as any).log?.error({ err }, "Unhandled error");
 
   res.status(status).json({
     success: false,
     message: isCorsError
       ? err.message
       : isProd && status === 500
-        ? 'Internal server error'
-        : err?.message || 'Internal server error',
+        ? "Internal server error"
+        : err?.message || "Internal server error",
   });
 });
 
@@ -274,23 +301,23 @@ const server = createServer(app).listen(PORT, () => {
 // ============================================================================
 
 const shutdown = () => {
-  loggerInstance.info('Received kill signal, shutting down gracefully...');
+  loggerInstance.info("Received kill signal, shutting down gracefully...");
 
   server.close(() => {
-    loggerInstance.info('HTTP server closed successfully.');
+    loggerInstance.info("HTTP server closed successfully.");
     process.exit(0);
   });
 
   setTimeout(() => {
     loggerInstance.error(
-      'Could not close connections in time, forcefully shutting down'
+      "Could not close connections in time, forcefully shutting down",
     );
 
     process.exit(1);
   }, 10000);
 };
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 
 export default app;

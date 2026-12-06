@@ -1,0 +1,239 @@
+### GNH Command — Personal Health, Sleep & Burnout Guard
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — captures the auth_token cookie.
+### All requests below are automatically authenticated.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/health
+@today       = 2026-12-06
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. TODAY DASHBOARD
+###
+### One call fills the entire Today screen:
+###   log, water, meals, workout, sleep, streaks, burnout, reminders.
+
+GET {{baseUrl}}/today
+
+### Load a specific date
+GET {{baseUrl}}/today?date=2026-12-05
+
+
+###
+### 2. SLEEP LOG
+###
+### Log sleep for today (7.5 hours). Triggers burnout check.
+POST {{baseUrl}}/sleep
+Content-Type: application/json
+
+{
+  "hours": 7.5
+}
+
+### Log sleep for yesterday (backfill)
+POST {{baseUrl}}/sleep
+Content-Type: application/json
+
+{
+  "logDate": "2026-12-05",
+  "hours": 5.5
+}
+
+### Simulate a 2nd bad night — this should trigger the burnout warning
+POST {{baseUrl}}/sleep
+Content-Type: application/json
+
+{
+  "logDate": "2026-12-06",
+  "hours": 4
+}
+
+
+###
+### 3. WATER
+###
+
+### Log one glass (default)
+POST {{baseUrl}}/water
+Content-Type: application/json
+
+{}
+
+### Log two glasses at once
+POST {{baseUrl}}/water
+Content-Type: application/json
+
+{
+  "glasses": 2
+}
+
+### Backfill yesterday
+POST {{baseUrl}}/water
+Content-Type: application/json
+
+{
+  "logDate": "2026-12-05",
+  "glasses": 1
+}
+
+
+###
+### 4. MEALS
+###
+
+### Log one meal
+POST {{baseUrl}}/meals
+Content-Type: application/json
+
+{}
+
+### Log two meals (breakfast + lunch in one shot)
+POST {{baseUrl}}/meals
+Content-Type: application/json
+
+{
+  "meals": 2
+}
+
+
+###
+### 5. WORKOUT
+###
+
+### Mark today's workout done
+POST {{baseUrl}}/workout
+Content-Type: application/json
+
+{}
+
+### With a note
+POST {{baseUrl}}/workout
+Content-Type: application/json
+
+{
+  "note": "30 min strength — upper body"
+}
+
+### Backfill yesterday
+POST {{baseUrl}}/workout
+Content-Type: application/json
+
+{
+  "logDate": "2026-12-05",
+  "note": "5 km run"
+}
+
+
+###
+### 6. HEALTH LOGS (full CRUD)
+###
+
+### Upsert today's full log in one call
+POST {{baseUrl}}/logs
+Content-Type: application/json
+
+{
+  "sleepHours": 7,
+  "waterGlasses": 4,
+  "mealsLogged": 2,
+  "workedOut": true,
+  "workoutNote": "Morning stretch"
+}
+
+### List history
+GET {{baseUrl}}/logs
+
+### Range query (last 30 days)
+GET {{baseUrl}}/logs?from=2026-11-06&to=2026-12-06
+
+### Get one date
+GET {{baseUrl}}/logs/2026-12-06
+
+### Edit a specific log row
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "sleepHours": 8,
+  "waterGlasses": 5
+}
+
+### Delete a log (soft)
+DELETE {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+
+
+###
+### 7. STREAKS
+###
+
+### Both workout + sleep streaks in one call
+GET {{baseUrl}}/streaks
+
+
+###
+### 8. BURNOUT
+###
+
+### Current burnout status — reads the last N nights
+GET {{baseUrl}}/burnout
+
+
+###
+### 9. REMINDERS
+###
+
+### Current settings
+GET {{baseUrl}}/reminders
+
+### Set water + meal reminder times
+PATCH {{baseUrl}}/reminders
+Content-Type: application/json
+
+{
+  "hydrationReminderTimes": ["09:00", "11:30", "14:00", "16:30", "19:00"],
+  "mealReminderTimes": ["08:00", "13:00", "19:30"]
+}
+
+### Enable quiet hours
+PATCH {{baseUrl}}/reminders
+Content-Type: application/json
+
+{
+  "quietHoursStart": "22:00",
+  "quietHoursEnd": "07:00"
+}
+
+### Clear quiet hours
+PATCH {{baseUrl}}/reminders
+Content-Type: application/json
+
+{
+  "quietHoursStart": null,
+  "quietHoursEnd": null
+}
+
+### Tighten the burnout threshold (7h instead of 6h, 3 nights instead of 2)
+PATCH {{baseUrl}}/reminders
+Content-Type: application/json
+
+{
+  "sleepWarningThresholdHours": 7,
+  "sleepWarningConsecutiveNights": 3
+}

@@ -1,3 +1,4 @@
+// src/middleware/auth.middleware.ts
 
 import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
@@ -5,14 +6,22 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-export type UserRole = "user" | "admin" | "organizer" | "scanner";
+// ============================================================================
+// TYPES
+// ============================================================================
+
+export type UserRole = "owner" | "admin" | "member";
+
+const VALID_ROLES: UserRole[] = ["owner", "admin", "member"];
 
 export type DecodedToken = {
-  userId: number;
+  userId: string;   // UUID — matches `userId` in signAccessToken
+  id: string;       // alias of userId, so req.user.id works everywhere
+  sessionId: string;
   email: string;
   role: UserRole;
-  fullName?: string;
-  orgId: number | null;
+  fullName: string;
+  iat: number;
   exp: number;
 };
 
@@ -24,6 +33,10 @@ declare global {
   }
 }
 
+// ============================================================================
+// TOKEN VERIFICATION
+// ============================================================================
+
 export const verifyToken = async (
   token: string,
   secret: string
@@ -34,30 +47,40 @@ export const verifyToken = async (
     if (
       typeof decoded !== "object" ||
       decoded === null ||
-      typeof decoded.userId !== "number" ||
+      typeof decoded.userId !== "string" ||
       typeof decoded.email !== "string" ||
-      !["user", "admin", "organizer", "scanner"].includes(
-        decoded.role
-      )
+      typeof decoded.sessionId !== "string" ||
+      typeof decoded.fullName !== "string" ||
+      !VALID_ROLES.includes(decoded.role as UserRole)
     ) {
       return null;
     }
 
-    return decoded as DecodedToken;
+    const payload = decoded as Omit<DecodedToken, "id">;
+
+    return { ...payload, id: payload.userId };
   } catch {
     return null;
   }
 };
 
+// ============================================================================
+// TOKEN EXTRACTION
+// ============================================================================
+
 const getToken = (req: Request): string | undefined => {
   const authorization = req.header("Authorization");
 
   return (
-    req.cookies?.auth_token ||
+    req.cookies?.auth_token ||          // GNH custom-JWT cookie (web)
     req.cookies?.token ||
-    (authorization?.match(/^Bearer\s+(.+)$/i)?.[1])
+    authorization?.match(/^Bearer\s+(.+)$/i)?.[1]  // mobile / REST clients
   );
 };
+
+// ============================================================================
+// REQUIRED AUTH
+// ============================================================================
 
 export const authMiddleware = (
   requiredRoles: UserRole | UserRole[] | "any"
@@ -72,7 +95,7 @@ export const authMiddleware = (
     if (!token) {
       res.status(401).json({
         success: false,
-        message: "Authentication token is missing",
+        message: "Sign in to GNH Command to continue.",
       });
       return;
     }
@@ -82,7 +105,7 @@ export const authMiddleware = (
     if (!secret) {
       res.status(500).json({
         success: false,
-        message: "JWT secret is not configured on the server",
+        message: "Authentication is not configured on the server.",
       });
       return;
     }
@@ -92,7 +115,7 @@ export const authMiddleware = (
     if (!decodedToken) {
       res.status(401).json({
         success: false,
-        message: "Invalid or expired token",
+        message: "Your session has expired. Please sign in again.",
       });
       return;
     }
@@ -107,7 +130,8 @@ export const authMiddleware = (
     if (allowedRoles && !allowedRoles.includes(decodedToken.role)) {
       res.status(403).json({
         success: false,
-        message: "Forbidden: You do not have permission to access this resource",
+        message:
+          "You don't have permission to access this resource.",
       });
       return;
     }
@@ -117,8 +141,13 @@ export const authMiddleware = (
   };
 };
 
-// Optional authentication: valid sessions are attached;
-// guests and invalid/expired sessions can continue.
+// ============================================================================
+// OPTIONAL AUTH
+// ============================================================================
+//
+// Attaches req.user when the token is valid.
+// Guests, expired sessions, and bad tokens all continue as anonymous.
+
 export const optionalAuth = async (
   req: Request,
   _res: Response,
@@ -147,14 +176,24 @@ export const optionalAuth = async (
   next();
 };
 
-export const adminAuth = authMiddleware("admin");
-export const userAuth = authMiddleware("user");
-export const organizerAuth = authMiddleware("organizer");
-export const scannerAuth = authMiddleware("scanner");
+// ============================================================================
+// ROLE GUARDS
+// ============================================================================
 
-export const adminOrOrganizerAuth = authMiddleware([
-  "admin",
-  "organizer",
-]);
-
+// Any authenticated user regardless of role.
 export const anyAuthenticatedUser = authMiddleware("any");
+
+// Alias used by routine.router.ts and any other new modules that just need
+// "signed in".
+export const requireAuth = anyAuthenticatedUser;
+
+// Single-role guards.
+export const ownerAuth = authMiddleware("owner");
+export const adminAuth = authMiddleware("admin");
+export const memberAuth = authMiddleware("member");
+
+// Owner OR admin — for admin-style operations where either is allowed.
+export const staffAuth = authMiddleware(["owner", "admin"]);
+
+// Every non-owner role. Useful if you ever add more roles.
+export const nonOwnerAuth = authMiddleware(["admin", "member"]);

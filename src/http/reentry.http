@@ -1,0 +1,156 @@
+### GNH Command — Context-Switch & Re-Entry Manager
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — captures the auth_token cookie.
+### All requests below are automatically authenticated.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/reentry
+@today       = 2026-12-06
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. LAST-STOP BOOKMARK — create / read / list
+###
+
+### Save a bookmark when you pause work — where you stopped
+POST {{baseUrl}}/bookmarks
+Content-Type: application/json
+
+{
+  "contextLabel": "Auth refactor — swap driver",
+  "projectId": "1a634792-1dee-40dc-8e5b-a79fe79a30f7",
+  "lastFileOrArea": "src/drizzle/db.ts",
+  "lastStopSummary": "Swapped client → Pool. Tests green on register/login. Still need to verify migrate script.",
+  "nextResumeCommand": "pnpm build && pnpm db:migrate",
+  "blockerNote": "Waiting on Render deploy before final prod test.",
+  "metadata": {
+    "branch": "chore/driver-swap",
+    "commitShort": "a1b2c3d"
+  }
+}
+
+### A simpler bookmark without a project
+POST {{baseUrl}}/bookmarks
+Content-Type: application/json
+
+{
+  "contextLabel": "Read expo-router docs",
+  "lastStopSummary": "Stopped mid-sentence on typed routes section.",
+  "nextResumeCommand": "Open docs → search 'typed routes'"
+}
+
+### List unresolved bookmarks (default)
+GET {{baseUrl}}/bookmarks
+
+### Include resolved (history)
+GET {{baseUrl}}/bookmarks?includeResolved=true
+
+### Filter to a specific project
+GET {{baseUrl}}/bookmarks?projectId=PASTE_PROJECT_ID_HERE
+
+### Read one bookmark
+GET {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE
+
+
+###
+### 2. LAST-STOP BOOKMARK — update / resolve / delete
+###
+
+### Update a field
+PATCH {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE
+Content-Type: application/json
+
+{
+  "nextResumeCommand": "pnpm db:migrate — check ENOENT first"
+}
+
+### Clear the blocker (nothing blocking anymore)
+PATCH {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE
+Content-Type: application/json
+
+{
+  "blockerNote": null
+}
+
+### Manually mark resolved (alternative to the shortcut below)
+PATCH {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE
+Content-Type: application/json
+
+{
+  "isResolved": true
+}
+
+### Shortcut: "I've resumed" — clears bookmark from the default list
+POST {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE/resolve
+
+### Delete a bookmark (soft)
+DELETE {{baseUrl}}/bookmarks/PASTE_BOOKMARK_ID_HERE
+
+
+###
+### 3. SESSION ROLLOVER — preview
+###
+
+### See what's unfinished for today, before choosing what to roll
+GET {{baseUrl}}/rollover/preview
+
+### Preview a specific date
+GET {{baseUrl}}/rollover/preview?date=2026-12-05
+
+
+###
+### 4. SESSION ROLLOVER — roll over
+###
+
+### Roll a single task over to tomorrow with a reason
+POST {{baseUrl}}/rollover
+Content-Type: application/json
+
+{
+  "tasks": [
+    {
+      "taskId": "PASTE_TASK_ID_HERE",
+      "reason": "Ran out of time after fibre cut"
+    }
+  ]
+}
+
+### Roll multiple tasks at once — each with its own reason
+POST {{baseUrl}}/rollover
+Content-Type: application/json
+
+{
+  "tasks": [
+    { "taskId": "PASTE_TASK_1_ID", "reason": "Waiting on client answer" },
+    { "taskId": "PASTE_TASK_2_ID", "reason": "Blocked on driver swap" },
+    { "taskId": "PASTE_TASK_3_ID" }
+  ]
+}
+
+### Roll to a specific date and shift
+POST {{baseUrl}}/rollover
+Content-Type: application/json
+
+{
+  "tasks": [
+    { "taskId": "PASTE_TASK_ID_HERE", "reason": "Deferred to Sunday" }
+  ],
+  "targetDate": "2026-12-08",
+  "targetShiftMode": "day"
+}

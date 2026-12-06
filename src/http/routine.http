@@ -1,0 +1,440 @@
+# ### GNH Command — Daily Routine & Energy Manager
+# ### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+# ###
+# ### Assumes an upstream auth middleware that populates req.user from the
+# ### auth_token cookie. If you're not logged in yet, run the login request
+# ### from auth.http first — the cookie will be picked up automatically.
+
+
+
+# @baseUrl = http://localhost:5000/api/routine
+# @today = 2026-12-06
+
+# ###
+# ### 1. TODAY HOME
+# ###
+# ### Full dashboard: check-in, day/night split, rule-of-three slots, focus stats.
+
+# GET {{baseUrl}}/today
+
+# ### Override the shift tab (day or night) the client wants pre-selected
+# GET {{baseUrl}}/today?shift=night
+
+# ### Load a specific date
+# GET {{baseUrl}}/today?date=2026-12-05
+
+
+# ###
+# ### 2. MORNING CHECK-IN
+# ###
+
+# ### Create / update today's check-in (idempotent upsert)
+# POST {{baseUrl}}/check-ins
+# Content-Type: application/json
+
+# {
+#   "shiftMode": "day",
+#   "energyLevel": "normal",
+#   "note": "Slept 7h, coffee, ready for the review"
+# }
+
+# ### Read today's check-in
+# GET {{baseUrl}}/check-ins/today
+
+# ### Backfill yesterday's check-in
+# POST {{baseUrl}}/check-ins
+# Content-Type: application/json
+
+# {
+#   "checkInDate": "2026-12-05",
+#   "shiftMode": "night",
+#   "energyLevel": "tired",
+#   "note": "Fibre shift ran late"
+# }
+
+# ### History (last 14 days)
+# GET {{baseUrl}}/check-ins?from=2026-11-22&to=2026-12-06&limit=14
+
+# ###
+# ### 3. DAILY TASKS
+# ###
+
+# ### Create a night-shift heavy task for today
+# POST {{baseUrl}}/tasks
+# Content-Type: application/json
+
+# {
+#   "title": "Finish GNH Manager auth refactor",
+#   "notes": "Swap to node-postgres driver",
+#   "shiftMode": "night",
+#   "priority": "high",
+#   "isHeavyTask": true,
+#   "scheduledDate": "2026-12-06",
+#   "estimatedMinutes": 90
+# }
+
+# ### Create a light day-shift task
+# POST {{baseUrl}}/tasks
+# Content-Type: application/json
+
+# {
+#   "title": "Reply to 3 client emails",
+#   "shiftMode": "day",
+#   "priority": "medium",
+#   "isHeavyTask": false,
+#   "scheduledDate": "2026-12-06",
+#   "estimatedMinutes": 20
+# }
+
+# ### Mark a task as rule-of-three slot #1
+# POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rule-of-three
+# Content-Type: application/json
+
+# {
+#   "order": 1
+# }
+
+# ### Slot is already taken — swap with the occupant
+# POST {{baseUrl}}/tasks/PASTE_OTHER_TASK_ID_HERE/rule-of-three
+# Content-Type: application/json
+
+# {
+#   "order": 1,
+#   "swapWithTaskId": "PASTE_OCCUPANT_TASK_ID"
+# }
+
+# ### Unset rule-of-three
+# POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rule-of-three
+# Content-Type: application/json
+
+# {
+#   "order": null
+# }
+
+# ### List tasks for today (energy filter inferred from today's check-in)
+# GET {{baseUrl}}/tasks?date=2026-12-06
+
+# ### List tasks for today, explicit energy override (tired = hide heavy tasks)
+# GET {{baseUrl}}/tasks?date=2026-12-06&energy=tired
+
+# ### List only day-shift, in-progress tasks
+# GET {{baseUrl}}/tasks?date=2026-12-06&shift=day&status=in_progress
+
+# ### Include rolled-over tasks in the listing
+# GET {{baseUrl}}/tasks?date=2026-12-06&includeRolledOver=true
+
+# ### Read one task
+# GET {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+
+# ### Mark task done
+# PATCH {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+# Content-Type: application/json
+
+# {
+#   "status": "done",
+#   "actualMinutes": 95
+# }
+
+# ### Edit notes + priority
+# PATCH {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+# Content-Type: application/json
+
+# {
+#   "priority": "critical",
+#   "notes": "Blocked on driver swap — resolved"
+# }
+
+# ### Rollover to tomorrow (default)
+# POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rollover
+# Content-Type: application/json
+
+# {
+#   "reason": "Ran out of time after fibre cut"
+# }
+
+# ### Rollover to a specific date + shift
+# POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rollover
+# Content-Type: application/json
+
+# {
+#   "targetDate": "2026-12-08",
+#   "targetShiftMode": "day",
+#   "reason": "Waiting on client answer"
+# }
+
+# ### Delete a task (soft)
+# DELETE {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+
+# ###
+# ### 4. FOCUS TIMER
+# ###
+
+# ### Start a session linked to a task (defaults 45 / 10 from user settings)
+# POST {{baseUrl}}/focus
+# Content-Type: application/json
+
+# {
+#   "taskId": "PASTE_TASK_ID_HERE"
+# }
+
+# ### Start a detached session with custom lengths
+# POST {{baseUrl}}/focus
+# Content-Type: application/json
+
+# {
+#   "focusMinutes": 25,
+#   "breakMinutes": 5
+# }
+
+# ### List the active session
+# GET {{baseUrl}}/focus?active=true
+
+# ### Complete the session
+# PATCH {{baseUrl}}/focus/PASTE_SESSION_ID_HERE
+# Content-Type: application/json
+
+# {
+#   "endedAt": "2026-12-06T14:45:00.000Z",
+#   "completedFullCycle": true,
+#   "summaryNote": "Shipped driver swap; tests green"
+# }
+
+# ### History for today
+# GET {{baseUrl}}/focus?from=2026-12-06&to=2026-12-06
+
+# ### Delete a mis-started session
+# DELETE {{baseUrl}}/focus/PASTE_SESSION_ID_HERE
+
+
+### GNH Command — Daily Routine & Energy Manager
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### IMPORTANT — READ FIRST:
+###   1. Run STEP 0 (login) once per session. It sets the `auth_token`
+###      cookie in REST Client's cookie jar, and every request below
+###      will automatically carry it.
+###   2. If you get `401 { success: false, message: "Sign in to GNH
+###      Command to continue." }` on any request, re-run STEP 0 — your
+###      access token (15 min) has expired.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/routine
+@today       = 2026-12-06
+
+# ── Credentials ───────────────────────────────────────────────
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run this first)
+###
+### REST Client captures the auth_token + refresh_token cookies from the
+### response and sends them on every request below in this file.
+
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. TODAY HOME
+###
+### Full dashboard: check-in, day/night split, rule-of-three slots,
+### focus stats.
+
+GET {{baseUrl}}/today
+
+### Override the shift tab (day or night) the client wants pre-selected
+GET {{baseUrl}}/today?shift=night
+
+### Load a specific date
+GET {{baseUrl}}/today?date=2026-12-05
+
+
+###
+### 2. MORNING CHECK-IN
+###
+
+### Create / update today's check-in (idempotent upsert)
+POST {{baseUrl}}/check-ins
+Content-Type: application/json
+
+{
+  "shiftMode": "day",
+  "energyLevel": "normal",
+  "note": "Slept 7h, coffee, ready for the review"
+}
+
+### Read today's check-in
+GET {{baseUrl}}/check-ins/today
+
+### Backfill yesterday's check-in
+POST {{baseUrl}}/check-ins
+Content-Type: application/json
+
+{
+  "checkInDate": "2026-12-05",
+  "shiftMode": "night",
+  "energyLevel": "tired",
+  "note": "Fibre shift ran late"
+}
+
+### History (last 14 days)
+GET {{baseUrl}}/check-ins?from=2026-11-22&to=2026-12-06&limit=14
+
+
+###
+### 3. DAILY TASKS
+###
+
+### Create a night-shift heavy task for today
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "title": "Finish GNH Manager auth refactor",
+  "notes": "Swap to node-postgres driver",
+  "shiftMode": "night",
+  "priority": "high",
+  "isHeavyTask": true,
+  "scheduledDate": "2026-12-06",
+  "estimatedMinutes": 90
+}
+
+### Create a light day-shift task
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "title": "Reply to 3 client emails",
+  "shiftMode": "day",
+  "priority": "medium",
+  "isHeavyTask": false,
+  "scheduledDate": "2026-12-06",
+  "estimatedMinutes": 20
+}
+
+### Mark a task as rule-of-three slot #1
+POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rule-of-three
+Content-Type: application/json
+
+{
+  "order": 1
+}
+
+### Slot is already taken — swap with the occupant
+POST {{baseUrl}}/tasks/PASTE_OTHER_TASK_ID_HERE/rule-of-three
+Content-Type: application/json
+
+{
+  "order": 1,
+  "swapWithTaskId": "PASTE_OCCUPANT_TASK_ID"
+}
+
+### Unset rule-of-three
+POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rule-of-three
+Content-Type: application/json
+
+{
+  "order": null
+}
+
+### List tasks for today (energy filter inferred from today's check-in)
+GET {{baseUrl}}/tasks?date=2026-12-06
+
+### List tasks for today, explicit energy override (tired = hide heavy tasks)
+GET {{baseUrl}}/tasks?date=2026-12-06&energy=tired
+
+### List only day-shift, in-progress tasks
+GET {{baseUrl}}/tasks?date=2026-12-06&shift=day&status=in_progress
+
+### Include rolled-over tasks in the listing
+GET {{baseUrl}}/tasks?date=2026-12-06&includeRolledOver=true
+
+### Read one task
+GET {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+
+### Mark task done
+PATCH {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+Content-Type: application/json
+
+{
+  "status": "done",
+  "actualMinutes": 95
+}
+
+### Edit notes + priority
+PATCH {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+Content-Type: application/json
+
+{
+  "priority": "critical",
+  "notes": "Blocked on driver swap — resolved"
+}
+
+### Rollover to tomorrow (default)
+POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rollover
+Content-Type: application/json
+
+{
+  "reason": "Ran out of time after fibre cut"
+}
+
+### Rollover to a specific date + shift
+POST {{baseUrl}}/tasks/PASTE_TASK_ID_HERE/rollover
+Content-Type: application/json
+
+{
+  "targetDate": "2026-12-08",
+  "targetShiftMode": "day",
+  "reason": "Waiting on client answer"
+}
+
+### Delete a task (soft)
+DELETE {{baseUrl}}/tasks/PASTE_TASK_ID_HERE
+
+
+###
+### 4. FOCUS TIMER
+###
+
+### Start a session linked to a task (defaults 45 / 10 from user settings)
+POST {{baseUrl}}/focus
+Content-Type: application/json
+
+{
+  "taskId": "PASTE_TASK_ID_HERE"
+}
+
+### Start a detached session with custom lengths
+POST {{baseUrl}}/focus
+Content-Type: application/json
+
+{
+  "focusMinutes": 25,
+  "breakMinutes": 5
+}
+
+### List the active session
+GET {{baseUrl}}/focus?active=true
+
+### Complete the session
+PATCH {{baseUrl}}/focus/PASTE_SESSION_ID_HERE
+Content-Type: application/json
+
+{
+  "endedAt": "2026-12-06T14:45:00.000Z",
+  "completedFullCycle": true,
+  "summaryNote": "Shipped driver swap; tests green"
+}
+
+### History for today
+GET {{baseUrl}}/focus?from=2026-12-06&to=2026-12-06
+
+### Delete a mis-started session
+DELETE {{baseUrl}}/focus/PASTE_SESSION_ID_HERE
