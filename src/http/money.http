@@ -1,0 +1,343 @@
+### GNH Command — Money & Income Tracker
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — captures the auth_token cookie.
+### All requests below are automatically authenticated.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/money
+@today       = 2026-12-06
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. INCOME DASHBOARD
+###
+### One call returns: income by source, expenses, net, invoice summary
+### (outstanding/overdue/paid/draft), savings buckets, upcoming bills,
+### and recent 5 transactions. All money values are strings.
+
+GET {{baseUrl}}/dashboard
+
+### Custom period
+GET {{baseUrl}}/dashboard?from=2026-11-01&to=2026-11-30
+
+### Include bills due in the next 14 days
+GET {{baseUrl}}/dashboard?upcomingDays=14
+
+
+###
+### 2. CLIENTS
+###
+
+### Add a client
+POST {{baseUrl}}/clients
+Content-Type: application/json
+
+{
+  "name": "Karatina Academy",
+  "company": "Karatina Academy Ltd",
+  "email": "accounts@karatina.ac.ke",
+  "phone": "+254712345678",
+  "currency": "KES",
+  "notes": "Net-30 terms"
+}
+
+### List all clients (with invoice count + outstanding total)
+GET {{baseUrl}}/clients
+
+### Search
+GET {{baseUrl}}/clients?search=karatina
+
+### Read one (includes recent 5 invoices)
+GET {{baseUrl}}/clients/eb1ca1eb-1c5c-4b09-a201-f154becdda76
+
+### Update
+PATCH {{baseUrl}}/clients/eb1ca1eb-1c5c-4b09-a201-f154becdda76
+Content-Type: application/json
+
+{
+  "phone": "+254700000000"
+}
+
+### Delete (fails with 409 if the client has invoices)
+DELETE {{baseUrl}}/clients/eb1ca1eb-1c5c-4b09-a201-f154becdda76
+
+
+###
+### 3. INVOICES
+###
+
+### Preview the next invoice number (auto-generated format: INV-YYYYMM-####)
+GET {{baseUrl}}/invoices/next-number
+
+### Create a draft invoice (invoiceNumber auto-generated)
+POST {{baseUrl}}/invoices
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "title": "Q4 website maintenance",
+  "amount": 45000,
+  "currency": "KES",
+  "gateway": "mpesa_daraja",
+  "paymentLink": "https://pay.example.com/inv-abc",
+  "dueDate": "2026-12-31"
+}
+
+### Create and mark as sent directly
+POST {{baseUrl}}/invoices
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "title": "Consulting — 10 hours",
+  "amount": "15000.00",
+  "status": "sent",
+  "dueDate": "2026-12-20"
+}
+
+### List invoices (default returns all, sorted by date desc)
+GET {{baseUrl}}/invoices
+
+### Filter by status
+GET {{baseUrl}}/invoices?status=sent
+
+### Filter by client
+GET {{baseUrl}}/invoices?clientId=eb1ca1eb-1c5c-4b09-a201-f154becdda76
+
+### Only overdue invoices
+GET {{baseUrl}}/invoices?overdueOnly=true
+
+### Date range
+GET {{baseUrl}}/invoices?from=2026-11-01&to=2026-12-31
+
+### Read one invoice (includes client + payment history)
+GET {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE
+
+### Edit a draft or sent invoice
+PATCH {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE
+Content-Type: application/json
+
+{
+  "title": "Q4 website maintenance — updated scope",
+  "dueDate": "2026-12-31"
+}
+
+### Send a draft invoice (draft → sent)
+POST {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE/send
+
+### Record a payment — full amount (default)
+POST {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE/record-payment
+Content-Type: application/json
+
+{
+  "gateway": "mpesa_daraja",
+  "reference": "QK12ABC34DEF"
+}
+
+### Record a partial payment
+POST {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE/record-payment
+Content-Type: application/json
+
+{
+  "amount": 10000,
+  "gateway": "bank",
+  "reference": "TRX-2026-12-001",
+  "paidAt": "2026-12-06T10:30:00.000Z",
+  "description": "First instalment"
+}
+
+### Cancel a draft or sent invoice
+POST {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE/cancel
+
+### Delete a draft invoice (fails if sent/paid/cancelled)
+DELETE {{baseUrl}}/invoices/PASTE_INVOICE_ID_HERE
+
+
+###
+### 4. BILLS / SUBSCRIPTIONS
+###
+
+### Add a bill
+POST {{baseUrl}}/subscriptions
+Content-Type: application/json
+
+{
+  "name": "Netflix",
+  "provider": "Netflix Inc",
+  "amount": 1200,
+  "billingCycle": "monthly",
+  "nextRenewalDate": "2026-12-15",
+  "alertDaysBefore": 3
+}
+
+### Add an annual subscription
+POST {{baseUrl}}/subscriptions
+Content-Type: application/json
+
+{
+  "name": "Vercel Pro",
+  "amount": 24000,
+  "currency": "USD",
+  "billingCycle": "yearly",
+  "nextRenewalDate": "2027-01-15"
+}
+
+### List active bills (with computed nextRenewalDate + days until)
+GET {{baseUrl}}/subscriptions?activeOnly=true
+
+### Only bills due within 14 days
+GET {{baseUrl}}/subscriptions?upcomingDays=14
+
+### Read one
+GET {{baseUrl}}/subscriptions/PASTE_SUB_ID_HERE
+
+### Update
+PATCH {{baseUrl}}/subscriptions/PASTE_SUB_ID_HERE
+Content-Type: application/json
+
+{
+  "amount": 1500,
+  "alertDaysBefore": 5
+}
+
+### Deactivate (hide from active list, keep history)
+PATCH {{baseUrl}}/subscriptions/PASTE_SUB_ID_HERE
+Content-Type: application/json
+
+{
+  "isActive": false
+}
+
+### Pay the bill — advances nextRenewalDate and records expense
+POST {{baseUrl}}/subscriptions/PASTE_SUB_ID_HERE/pay
+Content-Type: application/json
+
+{
+  "gateway": "mpesa_daraja",
+  "reference": "MPESA-RCPT-123",
+  "note": "Paid via M-Pesa"
+}
+
+### Delete a bill (hard delete — billing records)
+DELETE {{baseUrl}}/subscriptions/PASTE_SUB_ID_HERE
+
+
+###
+### 5. SAVINGS BUCKETS
+###
+
+### Create a savings goal
+POST {{baseUrl}}/savings-buckets
+Content-Type: application/json
+
+{
+  "name": "Emergency fund",
+  "targetAmount": 200000,
+  "targetDate": "2027-06-30",
+  "currency": "KES"
+}
+
+### List all buckets (with progress %)
+GET {{baseUrl}}/savings-buckets
+
+### Read one (includes last 50 movements)
+GET {{baseUrl}}/savings-buckets/PASTE_BUCKET_ID_HERE
+
+### Update
+PATCH {{baseUrl}}/savings-buckets/PASTE_BUCKET_ID_HERE
+Content-Type: application/json
+
+{
+  "targetAmount": 250000
+}
+
+### Deposit into a bucket
+POST {{baseUrl}}/savings-buckets/PASTE_BUCKET_ID_HERE/deposit
+Content-Type: application/json
+
+{
+  "amount": 10000,
+  "description": "Monthly savings transfer"
+}
+
+### Withdraw from a bucket (fails with 400 if balance would go negative)
+POST {{baseUrl}}/savings-buckets/PASTE_BUCKET_ID_HERE/withdraw
+Content-Type: application/json
+
+{
+  "amount": 5000,
+  "description": "Emergency car repair"
+}
+
+### Delete a bucket (movements are preserved but lose the bucket link)
+DELETE {{baseUrl}}/savings-buckets/PASTE_BUCKET_ID_HERE
+
+
+###
+### 6. TRANSACTIONS
+###
+
+### Add a manual income entry
+POST {{baseUrl}}/transactions
+Content-Type: application/json
+
+{
+  "type": "income",
+  "amount": 120000,
+  "currency": "KES",
+  "incomeSource": "salary",
+  "categoryLabel": "December salary",
+  "description": "Net pay — after NSSF, NHIF, PAYE"
+}
+
+### Add a manual expense
+POST {{baseUrl}}/transactions
+Content-Type: application/json
+
+{
+  "type": "expense",
+  "amount": 3500,
+  "categoryLabel": "Groceries",
+  "description": "Weekly shopping at Naivas",
+  "gateway": "cash"
+}
+
+### List transactions
+GET {{baseUrl}}/transactions
+
+### Filter by type
+GET {{baseUrl}}/transactions?type=expense
+
+### Filter by date range
+GET {{baseUrl}}/transactions?from=2026-12-01&to=2026-12-31
+
+### Filter to invoice payments
+GET {{baseUrl}}/transactions?invoiceId=PASTE_INVOICE_ID_HERE
+
+### Filter to bucket movements
+GET {{baseUrl}}/transactions?savingsBucketId=PASTE_BUCKET_ID_HERE
+
+### Read one
+GET {{baseUrl}}/transactions/PASTE_TXN_ID_HERE
+
+### Delete a manual transaction
+### (Auto-generated transfers from bucket endpoints and invoice
+### payments can't be deleted — use the opposite movement / cancel
+### the invoice instead.)
+DELETE {{baseUrl}}/transactions/PASTE_TXN_ID_HERE

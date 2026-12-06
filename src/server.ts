@@ -33,6 +33,9 @@ import routineRouter from "./services/routine/routine.route";
 import priorityRouter from "./services/priority/priority.route";
 import reentryRouter from "./services/reentry/reentry.route";
 import healthRouter from "./services/health/health.route";
+import moneyRouter from "./services/money/money.route";
+import recurringRouter from "./services/recurring/recurring.route";
+import communicationRouter from "./services/communication/communication.route";
 
 // NOTE: `requireAuth` is applied INSIDE each protected router
 // (Pattern B — self-contained). Do not import it here unless a router
@@ -197,6 +200,9 @@ const apiRoutes = [
   { path: "/api/priority", router: priorityRouter },
   { path: "/api/reentry", router: reentryRouter },
   { path: "/api/health", router: healthRouter },
+  { path: "/api/money", router: moneyRouter },
+    { path: "/api/recurring", router: recurringRouter },
+     { path: "/api/communication", router: communicationRouter },
   // ── Tier 3 · Hubs ─────────────────────────────────────────────
   // { path: '/api/clients',        router: clientsRouter },
   // { path: '/api/projects',       router: projectsRouter },

@@ -1,0 +1,230 @@
+### GNH Command — Client & Stakeholder Communication Log
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — captures the auth_token cookie.
+### All requests below are automatically authenticated.
+###
+### Clients are managed via /api/money/clients (chapter 02).
+### This module enriches them with communication stats.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/communication
+@today       = 2026-12-06
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. CLIENT LIST (enriched with stats)
+###
+### Returns all clients with: logCount, lastContactDate, lastContactChannel,
+### pendingFollowUps, overdueFollowUps, openInvoices, totalOutstanding.
+### Frontend uses this as the Client List screen — no extra call needed.
+
+GET {{baseUrl}}/clients
+
+### Search clients by name / company / email
+GET {{baseUrl}}/clients?search=karatina
+
+### Hide clients with zero logs (useful when you want the active list)
+GET {{baseUrl}}/clients?includeNoLogs=false
+
+
+###
+### 2. CLIENT DETAIL
+###
+### Everything about one client: full log history, pending + overdue
+### follow-ups as separate lists, open invoices list, aggregated
+### outstanding balance.
+
+GET {{baseUrl}}/clients/eb1ca1eb-1c5c-4b09-a201-f154becdda76
+
+
+###
+### 3. LOG A CONVERSATION
+###
+### Structured form fields: deliverables + payment terms + preview link
+### are composed into the `agreedScopeOrDecision` text on the backend.
+### `summary` is your feedback / what they said. Follow-up date is optional.
+###
+### The response includes a `structured` object so the frontend can
+### re-render the edit form with the same fields it submitted.
+
+POST {{baseUrl}}/logs
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "projectId": "PASTE_PROJECT_ID_HERE",
+  "channel": "whatsapp",
+  "summary": "Happy with the login flow. Wants the dashboard to show daily totals before weekly.",
+  "deliverables": "Login + auth flow. Dashboard v1 with daily/weekly toggles.",
+  "paymentTerms": "50% deposit, 50% on delivery. Net-14 from invoice date.",
+  "previewLink": "https://preview.example.com/karatina-dashboard",
+  "followUpDate": "2026-12-10"
+}
+
+### Minimal log — just summary and channel
+POST {{baseUrl}}/logs
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "channel": "call",
+  "summary": "Quick check-in. No changes to scope."
+}
+
+### Log linked to an unpaid invoice (for payment-reminder trails)
+POST {{baseUrl}}/logs
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "invoiceId": "34d7735a-0f88-4461-84d6-5e7ec899e804",
+  "channel": "email",
+  "summary": "Sent payment reminder for INV-202612-0001. Client confirmed payment will be made Friday.",
+  "followUpDate": "2026-12-09"
+}
+
+### Log with raw agreedScopeOrDecision (bypasses the structured composition)
+POST {{baseUrl}}/logs
+Content-Type: application/json
+
+{
+  "clientId": "eb1ca1eb-1c5c-4b09-a201-f154becdda76",
+  "channel": "telegram",
+  "summary": "Agreed on Phase 2 scope.",
+  "agreedScopeOrDecision": "Phase 2: analytics dashboard, CSV export, Slack integration. Fixed fee 120k KES. Delivery by 2027-02-01."
+}
+
+
+###
+### 4. LIST LOGS
+###
+
+### All logs, newest first
+GET {{baseUrl}}/logs
+
+### Logs for one client
+GET {{baseUrl}}/logs?clientId=eb1ca1eb-1c5c-4b09-a201-f154becdda76
+
+### Logs by channel
+GET {{baseUrl}}/logs?channel=email
+
+### Logs with pending follow-ups (future)
+GET {{baseUrl}}/logs?followUpStatus=pending
+
+### Logs with overdue follow-ups (past, not completed)
+GET {{baseUrl}}/logs?followUpStatus=overdue
+
+### Logs with completed follow-ups
+GET {{baseUrl}}/logs?followUpStatus=completed
+
+### Logs with no follow-up scheduled
+GET {{baseUrl}}/logs?followUpStatus=none
+
+### Date range
+GET {{baseUrl}}/logs?from=2026-12-01&to=2026-12-31
+
+### Read one log entry
+GET {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+
+
+###
+### 5. UPDATE A LOG
+###
+
+### Update summary only
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "summary": "Correction: they wanted weekly totals BEFORE daily. Updated dashboard scope."
+}
+
+### Update structured fields — service recomposes the block
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "paymentTerms": "50% deposit, 50% on delivery. Net-30 from invoice date.",
+  "previewLink": "https://preview.example.com/karatina-dashboard-v2"
+}
+
+### Update follow-up date
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "followUpDate": "2026-12-15"
+}
+
+### Clear follow-up date (removes from reminders)
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "followUpDate": null
+}
+
+### Delete a log entry (hard delete — logs are historical events)
+DELETE {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+
+
+###
+### 6. FOLLOW-UP REMINDERS
+###
+### Pending: future follow-ups within the window (default 30 days)
+### Overdue: past follow-ups not yet completed
+### Completed: optional — pass includeCompleted=true
+
+GET {{baseUrl}}/followups
+
+### 7-day window
+GET {{baseUrl}}/followups?days=7
+
+### Include completed for history
+GET {{baseUrl}}/followups?includeCompleted=true
+
+
+###
+### 7. COMPLETE A FOLLOW-UP
+###
+### Marks the log's followUpCompleted = true. Optionally appends a note
+### to the summary (useful for "called, they confirmed X").
+### Idempotent — safe to call twice.
+
+POST {{baseUrl}}/logs/PASTE_LOG_ID_HERE/complete-followup
+Content-Type: application/json
+
+{
+  "note": "Called — they confirmed preview approved, payment going out Friday."
+}
+
+### Complete without a note
+POST {{baseUrl}}/logs/PASTE_LOG_ID_HERE/complete-followup
+Content-Type: application/json
+
+{}
+
+### Reopen a completed follow-up (e.g. they pushed back the meeting)
+PATCH {{baseUrl}}/logs/PASTE_LOG_ID_HERE
+Content-Type: application/json
+
+{
+  "followUpCompleted": false,
+  "followUpDate": "2026-12-20"
+}

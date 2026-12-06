@@ -1,0 +1,155 @@
+### GNH Command — Subscriptions & Recurring Cost Watchdog
+### REST Client (VS Code "REST Client" or JetBrains HTTP Client)
+###
+### Run STEP 0 first — captures the auth_token cookie.
+### All requests below are automatically authenticated.
+###
+### For CRUD on subscriptions themselves (create/update/delete/pay),
+### see money.http — endpoints under /api/money/subscriptions.
+### This file covers the watchdog-specific endpoints.
+
+@authBaseUrl = http://localhost:5000/api/auth
+@baseUrl     = http://localhost:5000/api/recurring
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+
+###
+### 0. LOGIN (run once per session)
+###
+POST {{authBaseUrl}}/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+
+###
+### 1. BURN SUMMARY
+###
+### Returns: monthly burn, yearly burn, per-currency totals, cycle breakdown,
+### active/inactive counts, auto-renew on/off counts, window counts
+### (dueToday/dueThisWeek/dueThisMonth/overdue), and next renewal.
+
+GET {{baseUrl}}/summary
+
+### Include inactive subscriptions in the counts (but not burn totals)
+GET {{baseUrl}}/summary?includeInactive=true
+
+
+###
+### 2. UPCOMING RENEWALS (countdown feed)
+###
+### Returns all renewals in the next 30 days (default), sorted by urgency.
+### Each item carries `daysUntilRenewal` and an `urgency` bucket:
+###   overdue  → daysUntilRenewal < 0
+###   critical → 0-2 days
+###   soon     → 3-7 days
+###   upcoming → 8-14 days
+###   later    → 15+ days
+
+GET {{baseUrl}}/upcoming
+
+### Extend the window to 60 days
+GET {{baseUrl}}/upcoming?days=60
+
+### Only the next 7 days (matches the watchdog's daily check)
+GET {{baseUrl}}/upcoming?days=7
+
+### Only monthly bills
+GET {{baseUrl}}/upcoming?cycle=monthly
+
+### Exclude overdue bills
+GET {{baseUrl}}/upcoming?includeOverdue=false
+
+### Include inactive bills too
+GET {{baseUrl}}/upcoming?includeInactive=true
+
+
+###
+### 3. ALERTS — pending
+###
+### Lists subscriptions currently inside their alert window with a
+### `dedupeKey` per item. Frontend can use this to render the badge
+### ("3 renewals in the next 3 days") without scanning.
+
+GET {{baseUrl}}/alerts/pending
+
+
+###
+### 4. ALERTS — scan (the watchdog cron job)
+###
+### Creates `notifications` rows for any subscription inside its alert
+### window that hasn't been alerted yet for this cycle.
+### Idempotent — safe to call multiple times per day.
+###
+### In production this would be triggered by a daily cron job.
+### For testing, hit it manually.
+
+POST {{baseUrl}}/alerts/scan
+Content-Type: application/json
+
+{
+  "dryRun": false
+}
+
+### Dry run — reports what WOULD be created without writing anything
+POST {{baseUrl}}/alerts/scan
+Content-Type: application/json
+
+{
+  "dryRun": true
+}
+
+
+###
+### 5. SKIP A CYCLE
+###
+### Advances nextRenewalDate by one billing cycle WITHOUT recording a
+### transaction. Useful for:
+###   - "I paid this month manually, don't log an expense"
+###   - "Pausing one cycle"
+###   - "This is my last payment — advance once, then deactivate"
+###
+### Resets lastAlertSentAt so the next cycle can alert.
+### Appends a trace to the subscription's `notes`.
+###
+### One-time bills cannot be skipped (they have no cycle).
+
+POST {{baseUrl}}/PASTE_SUBSCRIPTION_ID_HERE/skip
+Content-Type: application/json
+
+{
+  "reason": "Paid outside the app — no ledger entry needed"
+}
+
+### Skip without a reason
+POST {{baseUrl}}/PASTE_SUBSCRIPTION_ID_HERE/skip
+Content-Type: application/json
+
+{}
+
+
+###
+### 6. TOGGLE AUTO-RENEW
+###
+### Quick switch. Same effect as PATCH /api/money/subscriptions/:id
+### with { autoRenew: true/false } — kept here for a one-tap UI action.
+
+PATCH {{baseUrl}}/PASTE_SUBSCRIPTION_ID_HERE/auto-renew
+Content-Type: application/json
+
+{
+  "autoRenew": false
+}
+
+### Turn it back on
+PATCH {{baseUrl}}/PASTE_SUBSCRIPTION_ID_HERE/auto-renew
+Content-Type: application/json
+
+{
+  "autoRenew": true
+}
