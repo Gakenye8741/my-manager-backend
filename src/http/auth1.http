@@ -2,7 +2,7 @@
 ### REST Client file (VS Code "REST Client" or JetBrains HTTP Client).
 ### Change @baseUrl if your API is hosted elsewhere.
 
-@baseUrl = https://my-manager-backend-ge3e.onrender.com/api/auth
+@baseUrl = http://localhost:5000/api/auth
 @email = jane@example.com
 @password = SecurePassword123
 
