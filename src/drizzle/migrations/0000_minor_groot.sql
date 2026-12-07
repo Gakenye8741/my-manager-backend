@@ -1,5 +1,6 @@
 CREATE TYPE "public"."alert_channel" AS ENUM('telegram', 'email', 'both');--> statement-breakpoint
 CREATE TYPE "public"."auth_provider" AS ENUM('clerk', 'local');--> statement-breakpoint
+CREATE TYPE "public"."auth_token_purpose" AS ENUM('password_reset', 'email_verification');--> statement-breakpoint
 CREATE TYPE "public"."billing_cycle" AS ENUM('monthly', 'quarterly', 'yearly', 'one_time');--> statement-breakpoint
 CREATE TYPE "public"."board_column" AS ENUM('backlog', 'in_progress', 'testing', 'done');--> statement-breakpoint
 CREATE TYPE "public"."brain_dump_conversion" AS ENUM('task', 'board_item', 'milestone', 'snippet', 'note');--> statement-breakpoint
@@ -17,6 +18,7 @@ CREATE TYPE "public"."notification_category" AS ENUM('monitor_down', 'monitor_re
 CREATE TYPE "public"."notification_status" AS ENUM('pending', 'sent', 'failed', 'suppressed');--> statement-breakpoint
 CREATE TYPE "public"."offline_operation" AS ENUM('create', 'update', 'delete');--> statement-breakpoint
 CREATE TYPE "public"."payment_gateway" AS ENUM('mpesa_daraja', 'paystack', 'stripe', 'cash', 'bank');--> statement-breakpoint
+CREATE TYPE "public"."playbook_goal_horizon" AS ENUM('one_year', 'five_year');--> statement-breakpoint
 CREATE TYPE "public"."project_status" AS ENUM('active', 'frozen', 'maintenance', 'shipped', 'archived');--> statement-breakpoint
 CREATE TYPE "public"."push_platform" AS ENUM('ios', 'android', 'web');--> statement-breakpoint
 CREATE TYPE "public"."review_period" AS ENUM('weekly', 'monthly');--> statement-breakpoint
@@ -32,6 +34,17 @@ CREATE TYPE "public"."transaction_type" AS ENUM('income', 'expense', 'transfer')
 CREATE TYPE "public"."user_role" AS ENUM('owner', 'member', 'admin');--> statement-breakpoint
 CREATE TYPE "public"."vault_item_type" AS ENUM('id_scan', 'certificate', 'degree', 'env_backup', 'ssh_key', 'credential', 'other');--> statement-breakpoint
 CREATE TYPE "public"."venture_note_kind" AS ENUM('brand_asset', 'registration_step', 'milestone', 'strategy', 'other');--> statement-breakpoint
+CREATE TABLE "auth_tokens" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"user_id" uuid NOT NULL,
+	"purpose" "auth_token_purpose" NOT NULL,
+	"token_hash" text NOT NULL,
+	"attempt_count" integer DEFAULT 0 NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"consumed_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "brain_dumps" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"user_id" uuid NOT NULL,
@@ -431,6 +444,18 @@ CREATE TABLE "periodic_reviews" (
 	CONSTRAINT "periodic_reviews_period_order" CHECK (period_end >= period_start)
 );
 --> statement-breakpoint
+CREATE TABLE "playbook_goals" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"user_id" uuid NOT NULL,
+	"horizon" "playbook_goal_horizon" NOT NULL,
+	"title" text NOT NULL,
+	"is_done" boolean DEFAULT false NOT NULL,
+	"sort_order" integer DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "playbook_goals_sort_order_nonneg" CHECK (sort_order >= 0)
+);
+--> statement-breakpoint
 CREATE TABLE "playbook_rules" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"user_id" uuid NOT NULL,
@@ -589,6 +614,8 @@ CREATE TABLE "user_auth_identities" (
 	"password_hash" text,
 	"last_used_at" timestamp with time zone,
 	"is_primary" boolean DEFAULT false NOT NULL,
+	"failed_login_attempts" integer DEFAULT 0 NOT NULL,
+	"locked_until" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "auth_identities_password_presence" CHECK ((provider = 'local' AND password_hash IS NOT NULL) OR (provider = 'clerk' AND password_hash IS NULL))
@@ -680,6 +707,7 @@ CREATE TABLE "venture_notes" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "auth_tokens" ADD CONSTRAINT "auth_tokens_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "brain_dumps" ADD CONSTRAINT "brain_dumps_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "clients" ADD CONSTRAINT "clients_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "code_snippets" ADD CONSTRAINT "code_snippets_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -724,6 +752,7 @@ ALTER TABLE "notifications" ADD CONSTRAINT "notifications_user_id_users_id_fk" F
 ALTER TABLE "offline_sync_queue" ADD CONSTRAINT "offline_sync_queue_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "payment_events" ADD CONSTRAINT "payment_events_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "periodic_reviews" ADD CONSTRAINT "periodic_reviews_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "playbook_goals" ADD CONSTRAINT "playbook_goals_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "playbook_rules" ADD CONSTRAINT "playbook_rules_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "project_board_items" ADD CONSTRAINT "project_board_items_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "projects" ADD CONSTRAINT "projects_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -746,6 +775,9 @@ ALTER TABLE "user_settings" ADD CONSTRAINT "user_settings_user_id_users_id_fk" F
 ALTER TABLE "vault_items" ADD CONSTRAINT "vault_items_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "venture_notes" ADD CONSTRAINT "venture_notes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "venture_notes" ADD CONSTRAINT "venture_notes_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "auth_tokens_hash_idx" ON "auth_tokens" USING btree ("token_hash");--> statement-breakpoint
+CREATE INDEX "auth_tokens_user_purpose_idx" ON "auth_tokens" USING btree ("user_id","purpose","consumed_at");--> statement-breakpoint
+CREATE INDEX "auth_tokens_expires_idx" ON "auth_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "brain_dumps_user_processed_idx" ON "brain_dumps" USING btree ("user_id","is_processed");--> statement-breakpoint
 CREATE INDEX "brain_dumps_sync_idx" ON "brain_dumps" USING btree ("user_id","updated_at");--> statement-breakpoint
 CREATE INDEX "clients_user_idx" ON "clients" USING btree ("user_id");--> statement-breakpoint
@@ -814,6 +846,8 @@ CREATE INDEX "offline_sync_entity_idx" ON "offline_sync_queue" USING btree ("ent
 CREATE UNIQUE INDEX "payment_events_provider_event_idx" ON "payment_events" USING btree ("provider","provider_event_id");--> statement-breakpoint
 CREATE INDEX "payment_events_invoice_idx" ON "payment_events" USING btree ("invoice_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "periodic_reviews_user_period_idx" ON "periodic_reviews" USING btree ("user_id","period_type","period_start");--> statement-breakpoint
+CREATE INDEX "playbook_goals_user_horizon_idx" ON "playbook_goals" USING btree ("user_id","horizon");--> statement-breakpoint
+CREATE INDEX "playbook_goals_user_sort_idx" ON "playbook_goals" USING btree ("user_id","horizon","sort_order");--> statement-breakpoint
 CREATE INDEX "playbook_rules_user_category_idx" ON "playbook_rules" USING btree ("user_id","category");--> statement-breakpoint
 CREATE INDEX "project_board_items_project_col_idx" ON "project_board_items" USING btree ("project_id","column");--> statement-breakpoint
 CREATE UNIQUE INDEX "projects_user_slug_idx" ON "projects" USING btree ("user_id","slug");--> statement-breakpoint

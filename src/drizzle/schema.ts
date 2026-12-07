@@ -99,9 +99,53 @@ export const notificationCategoryEnum = pgEnum('notification_category', [
 export const offlineOperationEnum = pgEnum('offline_operation', ['create', 'update', 'delete']);
 export const authTokenPurposeEnum = pgEnum('auth_token_purpose', ['password_reset', 'email_verification']);
 
+export const playbookGoalHorizonEnum = pgEnum('playbook_goal_horizon', [
+  'one_year',
+  'five_year',
+]);
+
 // ============================================================================
 // SECTION 2 — AUTH: USERS, SETTINGS, IDENTITIES, SESSIONS, REFRESH TOKENS
 // ============================================================================
+export const playbookGoals = pgTable(
+  'playbook_goals',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+
+    horizon: playbookGoalHorizonEnum('horizon').notNull(),
+
+    title: text('title').notNull(),
+
+    isDone: boolean('is_done').notNull().default(false),
+
+    sortOrder: integer('sort_order').notNull().default(0),
+
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // "Give me the user's goals for one horizon, in display order"
+    index('playbook_goals_user_horizon_idx').on(t.userId, t.horizon),
+
+    // Exact composite for: WHERE user_id = $1 ORDER BY horizon, sort_order
+    index('playbook_goals_user_sort_idx').on(
+      t.userId,
+      t.horizon,
+      t.sortOrder
+    ),
+
+    // Safety net against reorder bugs
+    check(
+      'playbook_goals_sort_order_nonneg',
+      sql`sort_order >= 0`
+    ),
+  ]
+);
+
 
 export const users = pgTable(
   'users',
@@ -1287,11 +1331,22 @@ export const mediaAssets = pgTable(
 // ============================================================================
 // RELATIONS
 // ============================================================================
+export const playbookGoalsRelations = relations(
+  playbookGoals,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [playbookGoals.userId],
+      references: [users.id],
+    }),
+  })
+);
+
 
 export const usersRelations = relations(users, ({ one, many }) => ({
   settings: one(userSettings, { fields: [users.id], references: [userSettings.userId] }),
   authIdentities: many(userAuthIdentities),
   sessions: many(userSessions),
+
   refreshTokens: many(refreshTokens),
   authTokens: many(authTokens),
   loginChallenges: many(loginChallenges),
@@ -1679,3 +1734,7 @@ export type TInsertPlaybookRule = typeof playbookRules.$inferInsert;
 
 export type TSelectMediaAsset = typeof mediaAssets.$inferSelect;
 export type TInsertMediaAsset = typeof mediaAssets.$inferInsert;
+
+
+export type TSelectPlaybookGoal = typeof playbookGoals.$inferSelect;
+export type TInsertPlaybookGoal = typeof playbookGoals.$inferInsert;

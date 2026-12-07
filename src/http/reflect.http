@@ -1,0 +1,526 @@
+# ============================================================================
+# GNH COMMAND — REFLECT MODULE API TESTS
+# 07 Weekly Reviews · 08 Milestones · 18 Monthly Closeouts · 14 Playbook
+# ============================================================================
+# BASE URL: http://localhost:5000/api/reflect
+#
+# TESTING ORDER:
+# 1. Sign in (use your auth.http to get an access token)
+# 2. Generate / view / reflect on weekly reviews
+# 3. Add / edit / remove milestones
+# 4. Generate / reset monthly closeouts
+# 5. Manage playbook rules + goals
+# 6. Test error paths (400, 404, 401)
+# ============================================================================
+
+# ============================================================================
+# 0. ENVIRONMENT & SHARED VARIABLES
+# ============================================================================
+
+@baseUrl  = http://localhost:5000/api/reflect
+@authBase = http://localhost:5000/api/auth
+
+@accessToken = REPLACE_WITH_ACCESS_TOKEN
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+@reviewId    = REPLACE_WITH_REVIEW_ID
+@milestoneId = REPLACE_WITH_MILESTONE_ID
+@closeoutId  = REPLACE_WITH_CLOSEOUT_ID
+@ruleId      = REPLACE_WITH_RULE_ID
+@goalId      = REPLACE_WITH_GOAL_ID
+
+# ============================================================================
+# SECTION 1 — AUTHENTICATION
+# ============================================================================
+
+### 1.1 LOGIN — grab a fresh accessToken
+
+POST {{authBase}}/login
+Content-Type: application/json
+
+{
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "deviceId": "gnh-reflect-test-device",
+    "deviceName": "Reflect API Test",
+    "clientApp": "web"
+}
+
+# ============================================================================
+# SECTION 2 — 07. WEEKLY REVIEWS
+# ============================================================================
+
+### 2.1 GENERATE WEEKLY REVIEW — current week (idempotent)
+
+# Expected: 201 Created (or 200 if already exists)
+POST {{baseUrl}}/weekly-reviews/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+### 2.2 GENERATE WEEKLY REVIEW — explicit week
+
+POST {{baseUrl}}/weekly-reviews/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "weekStart": "2026-01-04"
+}
+
+### 2.3 GENERATE WEEKLY REVIEW — bad date (400)
+
+POST {{baseUrl}}/weekly-reviews/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "weekStart": "not-a-date"
+}
+
+### 2.4 LIST WEEKLY REVIEWS
+
+GET {{baseUrl}}/weekly-reviews
+Authorization: Bearer {{accessToken}}
+
+### 2.5 GET WEEKLY REVIEW
+
+GET {{baseUrl}}/weekly-reviews/{{reviewId}}
+Authorization: Bearer {{accessToken}}
+
+### 2.6 UPDATE WEEKLY REVIEW — save reflection
+
+PATCH {{baseUrl}}/weekly-reviews/{{reviewId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "reflectionNote": "Shipped the M-Pesa webhook. Next week: SMS fallback and pilot with 2 events."
+}
+
+### 2.7 UPDATE WEEKLY REVIEW — clear reflection
+
+PATCH {{baseUrl}}/weekly-reviews/{{reviewId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "reflectionNote": null
+}
+
+### 2.8 UPDATE WEEKLY REVIEW — empty body (400)
+
+PATCH {{baseUrl}}/weekly-reviews/{{reviewId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+### 2.9 GET WEEKLY REVIEW — 404
+
+GET {{baseUrl}}/weekly-reviews/00000000-0000-4000-8000-000000000000
+Authorization: Bearer {{accessToken}}
+
+# ============================================================================
+# SECTION 3 — 08. MILESTONES & WINS
+# ============================================================================
+
+### 3.1 CREATE MILESTONE — minimal
+
+POST {{baseUrl}}/milestones
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "First KES 100k month",
+    "achievedDate": "2026-01-15"
+}
+
+### 3.2 CREATE MILESTONE — with description + photo
+
+POST {{baseUrl}}/milestones
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Launched TicketStream v1",
+    "description": "First paying customer onboarded. 3 events piloted.",
+    "achievedDate": "2026-02-10",
+    "photoUrl": "https://cdn.gnh.app/milestones/ticketstream-launch.jpg",
+    "domain": "career"
+}
+
+### 3.3 CREATE MILESTONE — bad photo URL (400)
+
+POST {{baseUrl}}/milestones
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Bad photo",
+    "achievedDate": "2026-01-15",
+    "photoUrl": "not-a-url"
+}
+
+### 3.4 LIST MILESTONES
+
+GET {{baseUrl}}/milestones
+Authorization: Bearer {{accessToken}}
+
+### 3.5 GET MILESTONE
+
+GET {{baseUrl}}/milestones/{{milestoneId}}
+Authorization: Bearer {{accessToken}}
+
+### 3.6 UPDATE MILESTONE — rename
+
+PATCH {{baseUrl}}/milestones/{{milestoneId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "First KES 100k month (repeatable)"
+}
+
+### 3.7 UPDATE MILESTONE — attach photo
+
+PATCH {{baseUrl}}/milestones/{{milestoneId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "photoUrl": "https://cdn.gnh.app/milestones/photo.jpg"
+}
+
+### 3.8 UPDATE MILESTONE — remove photo
+
+PATCH {{baseUrl}}/milestones/{{milestoneId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "photoUrl": null
+}
+
+### 3.9 GET MILESTONE — 404
+
+GET {{baseUrl}}/milestones/00000000-0000-4000-8000-000000000000
+Authorization: Bearer {{accessToken}}
+
+# ============================================================================
+# SECTION 4 — 18. MONTHLY CLOSEOUTS
+# ============================================================================
+
+### 4.1 GENERATE CLOSEOUT — current month (idempotent)
+
+POST {{baseUrl}}/closeouts/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+### 4.2 GENERATE CLOSEOUT — explicit month
+
+POST {{baseUrl}}/closeouts/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "monthYear": "2026-01"
+}
+
+### 4.3 GENERATE CLOSEOUT — bad month (400)
+
+POST {{baseUrl}}/closeouts/generate
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "monthYear": "Jan 2026"
+}
+
+### 4.4 LIST CLOSEOUTS
+
+GET {{baseUrl}}/closeouts
+Authorization: Bearer {{accessToken}}
+
+### 4.5 GET CLOSEOUT
+
+GET {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+
+### 4.6 UPDATE CLOSEOUT — lessons learned
+
+PATCH {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "lessonsLearned": "Burnout came from running 3 projects at once. Cap at 2 next month."
+}
+
+### 4.7 UPDATE CLOSEOUT — theme only
+
+PATCH {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "primaryTheme": "Ship slow, ship solid."
+}
+
+### 4.8 UPDATE CLOSEOUT — bill targets only
+
+PATCH {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "billTargets": [
+        { "label": "Rent", "amount": "45000" },
+        { "label": "Utilities", "amount": "8000" },
+        { "label": "VPS + domains", "amount": "3500" }
+    ]
+}
+
+### 4.9 UPDATE CLOSEOUT — multiple fields
+
+PATCH {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "lessonsLearned": "Cap at 2 projects.",
+    "primaryTheme": "One project at a time.",
+    "nextPeriodFocus": "Ship the SMS fallback.",
+    "billTargets": [{ "label": "Rent", "amount": "45000" }]
+}
+
+### 4.10 UPDATE CLOSEOUT — empty body (400)
+
+PATCH {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+# ============================================================================
+# SECTION 5 — 14. PLAYBOOK · RULES
+# ============================================================================
+
+### 5.1 CREATE RULE — 50% deposit (pricing)
+
+POST {{baseUrl}}/playbook/rules
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "category": "freelance_pricing",
+    "title": "50% deposit before start",
+    "ruleBody": "No work begins until the deposit clears. No exceptions.",
+    "sortOrder": 1
+}
+
+### 5.2 CREATE RULE — client red flag
+
+POST {{baseUrl}}/playbook/rules
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "category": "client_red_flag",
+    "title": "Written scope, signed by both parties",
+    "ruleBody": "If they won't sign, walk away.",
+    "sortOrder": 2
+}
+
+### 5.3 CREATE RULE — timeline
+
+POST {{baseUrl}}/playbook/rules
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "category": "client_red_flag",
+    "title": "Timeline with milestones and kill switches",
+    "ruleBody": "No open-ended engagements.",
+    "sortOrder": 3
+}
+
+### 5.4 CREATE RULE — empty title (400)
+
+POST {{baseUrl}}/playbook/rules
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "category": "client_red_flag",
+    "title": "",
+    "ruleBody": "Will fail."
+}
+
+### 5.5 LIST RULES — all
+
+GET {{baseUrl}}/playbook/rules
+Authorization: Bearer {{accessToken}}
+
+### 5.6 LIST RULES — client red flags only
+
+GET {{baseUrl}}/playbook/rules?category=client_red_flag
+Authorization: Bearer {{accessToken}}
+
+### 5.7 UPDATE RULE — unpin
+
+PATCH {{baseUrl}}/playbook/rules/{{ruleId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "isPinned": false
+}
+
+### 5.8 UPDATE RULE — pin again
+
+PATCH {{baseUrl}}/playbook/rules/{{ruleId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "isPinned": true
+}
+
+### 5.9 REORDER RULES
+
+POST {{baseUrl}}/playbook/rules/reorder
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "orderedIds": [
+        "REPLACE_WITH_RULE_ID_1",
+        "REPLACE_WITH_RULE_ID_2"
+    ]
+}
+
+# ============================================================================
+# SECTION 6 — 14. PLAYBOOK · GOALS
+# ============================================================================
+
+### 6.1 CREATE GOAL — 1-year
+
+POST {{baseUrl}}/playbook/goals
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "horizon": "one_year",
+    "title": "Hit KES 500k/mo from TicketStream",
+    "sortOrder": 1
+}
+
+### 6.2 CREATE GOAL — 5-year
+
+POST {{baseUrl}}/playbook/goals
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "horizon": "five_year",
+    "title": "Stack Group is the rails for Kenyan events"
+}
+
+### 6.3 CREATE GOAL — invalid horizon (400)
+
+POST {{baseUrl}}/playbook/goals
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "horizon": "ten_year",
+    "title": "Ship to space"
+}
+
+### 6.4 LIST GOALS — all
+
+GET {{baseUrl}}/playbook/goals
+Authorization: Bearer {{accessToken}}
+
+### 6.5 LIST GOALS — 1-year only
+
+GET {{baseUrl}}/playbook/goals?horizon=one_year
+Authorization: Bearer {{accessToken}}
+
+### 6.6 UPDATE GOAL — mark done
+
+PATCH {{baseUrl}}/playbook/goals/{{goalId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "isDone": true
+}
+
+### 6.7 UPDATE GOAL — reopen
+
+PATCH {{baseUrl}}/playbook/goals/{{goalId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "isDone": false
+}
+
+# ============================================================================
+# SECTION 7 — UNAUTHENTICATED ACCESS (should 401)
+# ============================================================================
+
+### 7.1 No token → list milestones
+
+GET {{baseUrl}}/milestones
+
+### 7.2 Bogus token → create goal
+
+POST {{baseUrl}}/playbook/goals
+Authorization: Bearer not.a.real.token
+Content-Type: application/json
+
+{
+    "horizon": "one_year",
+    "title": "Should fail"
+}
+
+# ============================================================================
+# SECTION 8 — CLEANUP
+# ============================================================================
+
+### 8.1 DELETE GOAL
+
+DELETE {{baseUrl}}/playbook/goals/{{goalId}}
+Authorization: Bearer {{accessToken}}
+
+### 8.2 DELETE RULE
+
+DELETE {{baseUrl}}/playbook/rules/{{ruleId}}
+Authorization: Bearer {{accessToken}}
+
+### 8.3 DELETE CLOSEOUT
+
+DELETE {{baseUrl}}/closeouts/{{closeoutId}}
+Authorization: Bearer {{accessToken}}
+
+### 8.4 DELETE MILESTONE
+
+DELETE {{baseUrl}}/milestones/{{milestoneId}}
+Authorization: Bearer {{accessToken}}
+
+### 8.5 DELETE WEEKLY REVIEW
+
+DELETE {{baseUrl}}/weekly-reviews/{{reviewId}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================================
+# END OF REFLECT MODULE API TESTS
+# ============================================================================
