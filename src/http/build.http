@@ -1,0 +1,723 @@
+# ============================================================================
+# GNH COMMAND — BUILD MODULE API TESTS
+# Project Boards · Stack Group Vision Vault · Snippet Library
+# ============================================================================
+#
+# BASE URL: http://localhost:5000/api/build
+#
+# TESTING ORDER:
+# 1. Sign in (use your existing auth.http to get an access token)
+# 2. Create a project
+# 3. Add board items (feature / bug / task)
+# 4. Save vision notes
+# 5. Save snippets
+# 6. Exercise filters and search
+# 7. Update & delete everything
+# 8. Test error paths (404, 400, 409)
+#
+# ⚠️  Replace every REPLACE_WITH_* value as you go. The REST Client does
+#     NOT persist IDs across requests, so after CREATE calls copy the `data.id`
+#     from the response into the variables below.
+# ============================================================================
+
+
+# ============================================================================
+# 0. ENVIRONMENT & SHARED VARIABLES
+# ============================================================================
+
+@baseUrl  = http://localhost:5000/api/build
+@authBase = http://localhost:5000/api/auth
+
+@accessToken = REPLACE_WITH_ACCESS_TOKEN
+
+@email    = codewithgakenye@gmail.com
+@password = Gakenye123#
+
+# Paste IDs from the CREATE responses below as you go
+@projectId     = 987f768e-69c9-4cc3-a54c-898ce6777a8f
+@boardItemId   = REPLACE_WITH_BOARD_ITEM_ID
+@ventureNoteId = REPLACE_WITH_VENTURE_NOTE_ID
+@snippetId     = REPLACE_WITH_SNIPPET_ID
+
+# Secondary IDs for pagination / filter tests
+@projectId2 = REPLACE_WITH_SECOND_PROJECT_ID
+
+
+# ============================================================================
+# SECTION 1 — AUTHENTICATION (quick re-login if token expired)
+# ============================================================================
+
+### 1.1 LOGIN — grab a fresh accessToken
+
+# Paste the returned accessToken into @accessToken above.
+POST {{authBase}}/login
+Content-Type: application/json
+
+{
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "deviceId": "gnh-build-test-device",
+    "deviceName": "Build API Test",
+    "clientApp": "web"
+}
+
+
+# ============================================================================
+# SECTION 2 — PROJECT BOARDS
+# ============================================================================
+
+
+### 2.1 CREATE PROJECT — minimal (slug auto-derived from name)
+
+# Expected: 201 Created
+# message: Project "TicketStream" created successfully.
+POST {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "TicketStream",
+    "description": "Event ticketing SaaS for Kenya",
+    "techStack": ["react-native", "express", "drizzle", "postgres"],
+    "nextThreeActions": [
+        "Ship M-Pesa webhook",
+        "Add SMS fallback",
+        "Pilot with 2 events"
+    ]
+}
+
+
+### 2.2 CREATE PROJECT — explicit slug + frozen state
+
+# Expected: 201 Created
+# status is forced to "frozen" because frozenUntil is set.
+POST {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "Stack Group",
+    "slug": "stack-group",
+    "description": "Venture holding company",
+    "status": "frozen",
+    "frozenUntil": "2026-12-20",
+    "isVentureVault": true
+}
+
+
+### 2.3 CREATE PROJECT — with client + URLs
+
+# Expected: 201 Created (clientId must belong to the same user)
+POST {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "Karatina Portal",
+    "slug": "karatina-portal",
+    "description": "School management portal",
+    "clientId": "REPLACE_WITH_CLIENT_ID",
+    "repoUrl": "https://github.com/gakenye/karatina-portal",
+    "liveUrl": "https://karatina.example.com",
+    "techStack": ["next", "postgres", "tailwind"]
+}
+
+
+### 2.4 CREATE PROJECT — duplicate slug should fail
+
+# Expected: 409 Conflict
+# error: You already have a project with the slug "stack-group". Choose a different slug.
+POST {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "Another Group",
+    "slug": "stack-group"
+}
+
+
+### 2.5 CREATE PROJECT — validation error (empty name)
+
+# Expected: 400 Bad Request
+POST {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "",
+    "slug": "empty-name-test"
+}
+
+
+### 2.6 LIST PROJECTS — all
+
+# Expected: 200 OK
+# message: Retrieved N project(s).
+GET {{baseUrl}}/projects
+Authorization: Bearer {{accessToken}}
+
+
+### 2.7 LIST PROJECTS — filter by status
+
+GET {{baseUrl}}/projects?status=active
+Authorization: Bearer {{accessToken}}
+
+
+### 2.8 LIST PROJECTS — only venture vault
+
+GET {{baseUrl}}/projects?isVentureVault=true
+Authorization: Bearer {{accessToken}}
+
+
+### 2.9 LIST PROJECTS — text search
+
+GET {{baseUrl}}/projects?search=ticket
+Authorization: Bearer {{accessToken}}
+
+
+### 2.10 GET PROJECT — full detail with board + notes embedded
+
+# Expected: 200 OK
+# message: Loaded project "TicketStream" with its board and vision notes.
+# data: { id, name, …, boardItems: [], ventureNotes: [] }
+GET {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 2.11 UPDATE PROJECT — rename + flip frozen → active
+
+# Expected: 200 OK
+# frozenUntil is cleared automatically because status is no longer "frozen".
+PATCH {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "name": "TicketStream v2",
+    "status": "active"
+}
+
+
+### 2.12 UPDATE PROJECT — freeze it again
+
+# Expected: 200 OK
+# status forced to "frozen" because frozenUntil was supplied.
+PATCH {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "frozenUntil": "2027-01-15"
+}
+
+
+### 2.13 UPDATE PROJECT — empty body should fail
+
+# Expected: 400 Bad Request
+PATCH {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### 2.14 GET PROJECT — 404 for a random UUID
+
+# Expected: 404 Not Found
+# error: Project not found
+GET {{baseUrl}}/projects/00000000-0000-4000-8000-000000000000
+Authorization: Bearer {{accessToken}}
+
+
+### 2.15 GET PROJECT — invalid UUID param
+
+# Expected: 400 Bad Request
+GET {{baseUrl}}/projects/not-a-uuid
+Authorization: Bearer {{accessToken}}
+
+
+# ============================================================================
+# SECTION 3 — BOARD ITEMS (feature / bug / task)
+# ============================================================================
+
+
+### 3.1 ADD BOARD ITEM — feature (default column: backlog)
+
+# Expected: 201 Created
+# message: Added "Add multi-currency support" to the backlog column.
+POST {{baseUrl}}/projects/{{projectId}}/board
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Add multi-currency support",
+    "details": "Support KES, USD and EUR with automatic FX conversion."
+}
+
+
+### 3.2 ADD BOARD ITEM — bug in testing column
+
+# Expected: 201 Created
+POST {{baseUrl}}/projects/{{projectId}}/board
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Fix M-Pesa callback 500",
+    "details": "Occurs when merchantRequestId is missing.",
+    "column": "testing"
+}
+
+
+### 3.3 ADD BOARD ITEM — in_progress with explicit sortOrder
+
+# Expected: 201 Created
+POST {{baseUrl}}/projects/{{projectId}}/board
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Wire up paystack fallback",
+    "column": "in_progress",
+    "sortOrder": 5
+}
+
+
+### 3.4 ADD BOARD ITEM — done
+
+POST {{baseUrl}}/projects/{{projectId}}/board
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Ship SMS verification",
+    "column": "done"
+}
+
+
+### 3.5 LIST BOARD ITEMS
+
+# Expected: 200 OK — items ordered by column, then sortOrder.
+GET {{baseUrl}}/projects/{{projectId}}/board
+Authorization: Bearer {{accessToken}}
+
+
+### 3.6 LIST BOARD ITEMS — 404 for missing project
+
+GET {{baseUrl}}/projects/00000000-0000-4000-8000-000000000000/board
+Authorization: Bearer {{accessToken}}
+
+
+### 3.7 UPDATE BOARD ITEM — move to done, bump sort order
+
+# Expected: 200 OK
+PATCH {{baseUrl}}/board/{{boardItemId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "column": "done",
+    "sortOrder": 1
+}
+
+
+### 3.8 UPDATE BOARD ITEM — rename only
+
+PATCH {{baseUrl}}/board/{{boardItemId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Multi-currency support (v2)"
+}
+
+
+### 3.9 UPDATE BOARD ITEM — invalid column
+
+# Expected: 400 Bad Request
+PATCH {{baseUrl}}/board/{{boardItemId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "column": "shipping"
+}
+
+
+# ============================================================================
+# SECTION 4 — STACK GROUP VISION VAULT
+# ============================================================================
+
+
+### 4.1 CREATE VISION NOTE — strategy note
+
+# Expected: 201 Created
+# message: Vision note "10-year vision for Stack Group" saved to your vault.
+POST {{baseUrl}}/venture-notes
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "projectId": "{{projectId2}}",
+    "kind": "strategy",
+    "title": "10-year vision for Stack Group",
+    "body": "Own the rails for Kenyan events: ticketing, payments, and identity."
+}
+
+
+### 4.2 CREATE VISION NOTE — brand asset
+
+POST {{baseUrl}}/venture-notes
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "kind": "brand_asset",
+    "title": "Primary logo (gold on black)",
+    "body": "Font: Cormorant Garamond. Colors: #C9A24D on #0B0B0B.",
+    "isDone": true
+}
+
+
+### 4.3 CREATE VISION NOTE — registration step (with due date)
+
+POST {{baseUrl}}/venture-notes
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "kind": "registration_step",
+    "title": "File business name with eCitizen",
+    "body": "Reserve 'Stack Group Ltd' and confirm name availability.",
+    "dueDate": "2026-03-31"
+}
+
+
+### 4.4 CREATE VISION NOTE — milestone
+
+POST {{baseUrl}}/venture-notes
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "projectId": "{{projectId2}}",
+    "kind": "milestone",
+    "title": "Pilot with 2 schools",
+    "body": "Signed contracts with Karatina and Nyeri academies.",
+    "dueDate": "2026-06-30"
+}
+
+
+### 4.5 LIST VISION NOTES — all
+
+# Expected: 200 OK
+GET {{baseUrl}}/venture-notes
+Authorization: Bearer {{accessToken}}
+
+
+### 4.6 LIST VISION NOTES — only strategy notes
+
+GET {{baseUrl}}/venture-notes?kind=strategy
+Authorization: Bearer {{accessToken}}
+
+
+### 4.7 LIST VISION NOTES — only open items
+
+GET {{baseUrl}}/venture-notes?isDone=false
+Authorization: Bearer {{accessToken}}
+
+
+### 4.8 LIST VISION NOTES — scoped to one project
+
+GET {{baseUrl}}/venture-notes?projectId={{projectId2}}
+Authorization: Bearer {{accessToken}}
+
+
+### 4.9 LIST VISION NOTES — text search
+
+GET {{baseUrl}}/venture-notes?search=ecitizen
+Authorization: Bearer {{accessToken}}
+
+
+### 4.10 UPDATE VISION NOTE — mark complete
+
+# Expected: 200 OK
+PATCH {{baseUrl}}/venture-notes/{{ventureNoteId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "isDone": true
+}
+
+
+### 4.11 UPDATE VISION NOTE — change kind + add due date
+
+PATCH {{baseUrl}}/venture-notes/{{ventureNoteId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "kind": "milestone",
+    "dueDate": "2026-09-30"
+}
+
+
+### 4.12 UPDATE VISION NOTE — invalid kind
+
+# Expected: 400 Bad Request
+PATCH {{baseUrl}}/venture-notes/{{ventureNoteId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "kind": "shopping_list"
+}
+
+
+# ============================================================================
+# SECTION 5 — SNIPPET & COMMAND LIBRARY
+# ============================================================================
+
+
+### 5.1 CREATE SNIPPET — bash command
+
+# Expected: 201 Created
+# message: Snippet "Restart PM2 with zero downtime" saved successfully.
+POST {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Restart PM2 with zero downtime",
+    "languageOrShell": "bash",
+    "commandOrCode": "pm2 reload all --update-env",
+    "explanation": "Graceful reload — keeps traffic flowing during deploy.",
+    "tags": ["pm2", "deploy", "ops"]
+}
+
+
+### 5.2 CREATE SNIPPET — TypeScript code
+
+POST {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Debounce hook",
+    "languageOrShell": "typescript",
+    "commandOrCode": "export function useDebounce<T>(value: T, delay = 300) {\n  const [v, setV] = useState(value);\n  useEffect(() => { const t = setTimeout(() => setV(value), delay); return () => clearTimeout(t); }, [value, delay]);\n  return v;\n}",
+    "explanation": "Debounces a rapidly changing value.",
+    "tags": ["react", "hooks", "utils"]
+}
+
+
+### 5.3 CREATE SNIPPET — SQL query
+
+POST {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Find slow Postgres queries",
+    "languageOrShell": "sql",
+    "commandOrCode": "SELECT query, calls, mean_exec_time FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 20;",
+    "explanation": "Requires the pg_stat_statements extension.",
+    "tags": ["postgres", "performance"]
+}
+
+
+### 5.4 CREATE SNIPPET — M-Pesa curl
+
+POST {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "M-Pesa STK push — sandbox",
+    "languageOrShell": "bash",
+    "commandOrCode": "curl -X POST $BASE/api/v1/query -H 'Authorization: Bearer $TOKEN' -d '{\"BusinessShortCode\":174379}'",
+    "explanation": "Minimal STK push request for sandbox testing.",
+    "tags": ["mpesa", "payments", "curl"]
+}
+
+
+### 5.5 CREATE SNIPPET — invalid language field (too long)
+
+# Expected: 400 Bad Request
+POST {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Broken",
+    "languageOrShell": "this-is-way-too-long-for-the-40-char-limit-and-will-fail",
+    "commandOrCode": "echo nope"
+}
+
+
+### 5.6 LIST SNIPPETS — all (default limit 50)
+
+# Expected: 200 OK
+GET {{baseUrl}}/snippets
+Authorization: Bearer {{accessToken}}
+
+
+### 5.7 LIST SNIPPETS — search by keyword
+
+# Expected: 200 OK — matches title / code / explanation.
+GET {{baseUrl}}/snippets?search=pm2
+Authorization: Bearer {{accessToken}}
+
+
+### 5.8 LIST SNIPPETS — filter by tag
+
+GET {{baseUrl}}/snippets?tag=payments
+Authorization: Bearer {{accessToken}}
+
+
+### 5.9 LIST SNIPPETS — filter by language
+
+GET {{baseUrl}}/snippets?language=typescript
+Authorization: Bearer {{accessToken}}
+
+
+### 5.10 LIST SNIPPETS — pagination
+
+# Expected: 200 OK — first page.
+GET {{baseUrl}}/snippets?limit=2&offset=0
+Authorization: Bearer {{accessToken}}
+
+
+### 5.11 LIST SNIPPETS — second page
+
+GET {{baseUrl}}/snippets?limit=2&offset=2
+Authorization: Bearer {{accessToken}}
+
+
+### 5.12 LIST SNIPPETS — combined filters
+
+GET {{baseUrl}}/snippets?search=mpesa&tag=payments&language=bash&limit=10
+Authorization: Bearer {{accessToken}}
+
+
+### 5.13 GET SNIPPET by ID
+
+# Expected: 200 OK
+# message: Loaded snippet "Restart PM2 with zero downtime".
+GET {{baseUrl}}/snippets/{{snippetId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 5.14 UPDATE SNIPPET — rename + add tags
+
+# Expected: 200 OK
+PATCH {{baseUrl}}/snippets/{{snippetId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "title": "Reload PM2 after deploy (safe)",
+    "tags": ["pm2", "deploy", "ops", "zero-downtime"]
+}
+
+
+### 5.15 UPDATE SNIPPET — change code + explanation
+
+PATCH {{baseUrl}}/snippets/{{snippetId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+    "commandOrCode": "pm2 reload all --update-env && pm2 save",
+    "explanation": "Reload and persist the process list."
+}
+
+
+### 5.16 UPDATE SNIPPET — empty body should fail
+
+# Expected: 400 Bad Request
+PATCH {{baseUrl}}/snippets/{{snippetId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}
+
+
+### 5.17 GET SNIPPET — 404
+
+GET {{baseUrl}}/snippets/00000000-0000-4000-8000-000000000000
+Authorization: Bearer {{accessToken}}
+
+
+# ============================================================================
+# SECTION 6 — UNAUTHENTICATED ACCESS (should 401)
+# ============================================================================
+
+### 6.1 No token → list projects
+
+# Expected: 401 Unauthorized
+# code: UNAUTHENTICATED
+GET {{baseUrl}}/projects
+
+
+### 6.2 Bogus token → create project
+
+# Expected: 401 Unauthorized
+POST {{baseUrl}}/projects
+Authorization: Bearer not.a.real.token
+Content-Type: application/json
+
+{
+    "name": "Should fail"
+}
+
+
+# ============================================================================
+# SECTION 7 — CLEANUP (delete everything you created)
+# ============================================================================
+
+
+### 7.1 DELETE SNIPPET
+
+# Expected: 200 OK
+# message: Snippet removed from your library.
+DELETE {{baseUrl}}/snippets/{{snippetId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 7.2 DELETE VISION NOTE
+
+# Expected: 200 OK
+# message: Vision note removed from your vault.
+DELETE {{baseUrl}}/venture-notes/{{ventureNoteId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 7.3 DELETE BOARD ITEM
+
+# Expected: 200 OK
+# message: Board item removed successfully.
+DELETE {{baseUrl}}/board/{{boardItemId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 7.4 DELETE PROJECT (cascades board items + venture notes)
+
+# Expected: 200 OK
+# message: Project and all of its board items and vision notes were removed.
+DELETE {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+
+
+### 7.5 DELETE PROJECT — 404 (already gone)
+
+DELETE {{baseUrl}}/projects/{{projectId}}
+Authorization: Bearer {{accessToken}}
+
+
+# ============================================================================
+# END OF BUILD MODULE API TESTS
+# GNH COMMAND — BUILT FOR CONTROL, SECURITY & CLARITY
+# ============================================================================
